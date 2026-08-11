@@ -1,0 +1,14 @@
+version: "3.9"
+
+# 国产化数据库：PolarDB-PG（阿里云开源，Apache 2.0）
+# 用法：docker compose -f docker-compose.polardb.yml up -d
+# 镜像：polardb/polardb_pg_local_instance:15（PG 15 系单机镜像，官方提供）
+# 注意：官方镜像需要 --privileged；默认超级用户 postgres、默认库 postgres，需先建 edc_provider。
+services:
+  polardb:
+    image: polardb/polardb_pg_local_instance:15
+    container_name: enotrust-polardb
+    privileged: true
+    # 仅本机可访问（数据库密码为镜像默认 postgres，生产必须修改并通过环境变量注入）
+    ports:
+      - "127.0.0.1:55433:5432"

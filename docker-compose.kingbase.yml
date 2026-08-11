@@ -1,0 +1,24 @@
+version: "3.9"
+
+# 国产化数据库：KingbaseES（人大金仓）
+# 用法：docker compose -f docker-compose.kingbase.yml up -d
+# 镜像说明：官方 V9 镜像需从电科金仓官网/渠道获取（kingbase.tar）；此处用社区镜像 kuoal/kingbase（V8R6C008B0020，x86_64）做开发验证。
+# 兼容模式：KingbaseES 默认 Oracle 兼容，EDC 需要 PG 兼容模式。镜像入口通过 DB_MODE=pg 以 PG 模式 initdb；
+#           PG 模式不允许 --enable-ci，因此 ENABLE_CI=no。
+services:
+  kingbase:
+    image: kuoal/kingbase:v008r006c008b0020
+    container_name: enotrust-kingbase
+    privileged: true
+    environment:
+      # 密码通过环境变量注入，默认仅用于本地开发验证；生产必须显式设置 KINGBASE_SYSTEM_PASSWORD
+      DB_MODE: pg
+      ENABLE_CI: "no"
+      DB_PASSWORD: ${KINGBASE_SYSTEM_PASSWORD:-Kingbase@123}
+    ports:
+      - "127.0.0.1:55421:54321"
+    volumes:
+      - kingbase_data:/home/kingbase/userdata/data
+
+volumes:
+  kingbase_data:

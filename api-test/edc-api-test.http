@@ -1,0 +1,511 @@
+### ====================================================================
+### EDC Management API 测试 — eno-trust Connector
+### ====================================================================
+### Provider Management API: http://localhost:19193/management
+### Consumer Management API: http://localhost:29193/management
+### ====================================================================
+
+### 使用变量定义 Provider 和 Consumer 的基础 URL
+@provider = http://localhost:19193
+@consumer = http://localhost:29193
+
+
+### ====================================================================
+### 第一部分：Provider — 资产 (Asset) CRUD
+### ====================================================================
+
+### 1.1 创建资产
+POST {{provider}}/management/v3/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@id": "test-asset-1",
+  "properties": {
+    "name": "用户数据 API",
+    "description": "从 jsonplaceholder 获取的示例用户数据",
+    "contenttype": "application/json"
+  },
+  "dataAddress": {
+    "type": "HttpData",
+    "name": "Test asset",
+    "baseUrl": "https://jsonplaceholder.typicode.com/users",
+    "proxyPath": "true"
+  }
+}
+
+
+### 1.2 查询所有资产
+POST {{provider}}/management/v3/assets/request
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "limit": 100,
+  "offset": 0
+}
+
+
+### 1.3 查询单个资产
+GET {{provider}}/management/v3/assets/test-asset-1
+Content-Type: application/json
+
+
+### 1.4 更新资产（PUT 全量替换）
+PUT {{provider}}/management/v3/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@id": "test-asset-1",
+  "properties": {
+    "name": "用户数据 API（已更新）",
+    "description": "更新后的资产描述",
+    "contenttype": "application/json"
+  },
+  "dataAddress": {
+    "type": "HttpData",
+    "name": "Test asset",
+    "baseUrl": "https://jsonplaceholder.typicode.com/users",
+    "proxyPath": "true"
+  }
+}
+
+
+### 1.5 删除资产
+DELETE {{provider}}/management/v3/assets/test-asset-1
+Content-Type: application/json
+
+
+### 1.6（推荐）V4 版本 — 创建资产（当前版本，V3 已废弃）
+POST {{provider}}/management/v4/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "Asset",
+  "@id": "test-asset-v4",
+  "properties": {
+    "name": "V4 创建的资产",
+    "contenttype": "application/json"
+  },
+  "privateProperties": {
+    "internal-tag": "仅供 Provider 内部可见"
+  },
+  "dataAddress": {
+    "type": "HttpData",
+    "name": "Test asset",
+    "baseUrl": "https://jsonplaceholder.typicode.com/users",
+    "proxyPath": "true"
+  }
+}
+
+
+### 1.6b V4 版本 — 创建资产（不传 @id，由系统自动生成 UUID）
+POST {{provider}}/management/v4/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "Asset",
+  "properties": {
+    "name": "由系统自动生成 ID 的资产",
+    "contenttype": "application/json"
+  },
+  "dataAddress": {
+    "type": "HttpData",
+    "name": "Auto ID asset",
+    "baseUrl": "https://jsonplaceholder.typicode.com/users",
+    "proxyPath": "true"
+  }
+}
+
+
+### 1.7 V4 版本 — 查询资产列表
+POST {{provider}}/management/v4/assets/request
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "QuerySpec",
+  "limit": 100,
+  "offset": 0
+}
+
+
+### 1.8 V4 版本 — 查询单个资产
+GET {{provider}}/management/v4/assets/test-asset-v4
+Content-Type: application/json
+
+
+### 1.9 V4 版本 — 更新资产
+PUT {{provider}}/management/v4/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "Asset",
+  "@id": "test-asset-v4",
+  "properties": {
+    "name": "V4 已更新",
+    "contenttype": "application/json"
+  },
+  "dataAddress": {
+    "type": "HttpData",
+    "name": "Test asset",
+    "baseUrl": "https://jsonplaceholder.typicode.com/users",
+    "proxyPath": "true"
+  }
+}
+
+
+### 1.10 V4 版本 — 删除资产
+DELETE {{provider}}/management/v4/assets/test-asset-v4
+Content-Type: application/json
+
+
+### ====================================================================
+### 第二部分：Provider — 策略 (Policy) CRUD
+### ====================================================================
+
+### 2.1 创建策略（空权限 = 允许所有人访问）
+POST {{provider}}/management/v3/policydefinitions
+Content-Type: application/json
+
+{
+  "@context": {
+    "@vocab": "https://w3id.org/edc/v0.0.1/ns/",
+    "odrl": "http://www.w3.org/ns/odrl/2/"
+  },
+  "@id": "policy-allow-all",
+  "policy": {
+    "@context": "http://www.w3.org/ns/odrl.jsonld",
+    "@type": "Set",
+    "permission": [],
+    "prohibition": [],
+    "obligation": []
+  }
+}
+
+
+### 2.2 查询所有策略
+POST {{provider}}/management/v3/policydefinitions/request
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" }
+}
+
+
+### 2.3 删除策略
+DELETE {{provider}}/management/v3/policydefinitions/policy-allow-all
+Content-Type: application/json
+
+
+### ====================================================================
+### 第三部分：Provider — 合约定义 (Contract Definition)
+### ====================================================================
+
+### 3.1 创建合约定义（关联资产和策略）
+POST {{provider}}/management/v3/contractdefinitions
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@id": "contract-def-1",
+  "accessPolicyId": "policy-allow-all",
+  "contractPolicyId": "policy-allow-all",
+  "assetsSelector": []
+}
+
+
+### 3.2 查询所有合约定义
+POST {{provider}}/management/v3/contractdefinitions/request
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" }
+}
+
+
+### 3.3 删除合约定义
+DELETE {{provider}}/management/v3/contractdefinitions/contract-def-1
+Content-Type: application/json
+
+
+### ====================================================================
+### 第四部分：Consumer — 目录查询 (Catalog)
+### ====================================================================
+
+### 4.1 Consumer 查询 Provider 目录
+POST {{consumer}}/management/v3/catalog/request
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "counterPartyId": "provider",
+  "counterPartyAddress": "http://localhost:19194/protocol/2025-1",
+  "protocol": "dataspace-protocol-http:2025-1"
+}
+
+
+### ====================================================================
+### 第五部分：Consumer — 合约协商 (Contract Negotiation)
+### ====================================================================
+
+### 注意：先执行目录查询获取 contract-offer-id，替换到下方 {{contract-offer-id}}
+
+### 5.1 Consumer 发起合约协商
+POST {{consumer}}/management/v3/contractnegotiations
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "ContractRequest",
+  "counterPartyId": "provider",
+  "counterPartyAddress": "http://localhost:19194/protocol/2025-1",
+  "protocol": "dataspace-protocol-http:2025-1",
+  "policy": {
+    "@context": "http://www.w3.org/ns/odrl.jsonld",
+    "@id": "{{contract-offer-id}}",
+    "@type": "Offer",
+    "assigner": "provider",
+    "target": "test-asset-1"
+  }
+}
+
+
+### 5.2 查询合约协商状态
+GET {{consumer}}/management/v3/contractnegotiations/{{negotiation-id}}
+Content-Type: application/json
+
+
+### 5.3 查询合约协议列表
+POST {{consumer}}/management/v3/contractagreements/request
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" }
+}
+
+
+### ====================================================================
+### 第六部分：Consumer — 传输流程 (Transfer Process)
+### ====================================================================
+
+### 注意：协商达成后，从合约协议列表获取 contract-agreement-id
+
+### 6.1 Consumer 发起传输请求（Provider Push）
+POST {{consumer}}/management/v3/transferprocesses
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "TransferRequestDto",
+  "connectorId": "provider",
+  "counterPartyAddress": "http://localhost:19194/protocol/2025-1",
+  "contractId": "{{contract-agreement-id}}",
+  "protocol": "dataspace-protocol-http:2025-1",
+  "transferType": "HttpData-PUSH",
+  "dataDestination": {
+    "type": "HttpData",
+    "baseUrl": "http://localhost:4000/api/consumer/store"
+  }
+}
+
+
+### 6.2 查询传输状态
+GET {{consumer}}/management/v3/transferprocesses/{{transfer-process-id}}/state
+Content-Type: application/json
+
+
+### ====================================================================
+### 第七部分：Provider — 验证持久化（查询 PostgreSQL）
+### ====================================================================
+
+### 7.1 创建后查询数据库确认资产已持久化
+# 在终端执行：
+# psql -h localhost -U edc -d edc_connector \
+#   -c "SELECT asset_id, created_at, properties->>'name' AS name FROM edc_asset;"
+
+
+### ====================================================================
+### 第八部分：Provider — 完整创建流程（一条龙）
+### ====================================================================
+
+### 8.1 创建资产
+POST {{provider}}/management/v3/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@id": "test-asset-full-flow",
+  "properties": {
+    "name": "完整流程测试资产",
+    "contenttype": "application/json"
+  },
+  "dataAddress": {
+    "type": "HttpData",
+    "baseUrl": "https://jsonplaceholder.typicode.com/users",
+    "proxyPath": "true"
+  }
+}
+
+
+### 8.2 创建策略
+POST {{provider}}/management/v3/policydefinitions
+Content-Type: application/json
+
+{
+  "@context": {
+    "@vocab": "https://w3id.org/edc/v0.0.1/ns/",
+    "odrl": "http://www.w3.org/ns/odrl/2/"
+  },
+  "@id": "policy-full-flow",
+  "policy": {
+    "@context": "http://www.w3.org/ns/odrl.jsonld",
+    "@type": "Set",
+    "permission": [],
+    "prohibition": [],
+    "obligation": []
+  }
+}
+
+
+### 8.3 创建合约定义
+POST {{provider}}/management/v3/contractdefinitions
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@id": "contract-def-full-flow",
+  "accessPolicyId": "policy-full-flow",
+  "contractPolicyId": "policy-full-flow",
+  "assetsSelector": []
+}
+
+
+### ====================================================================
+### 第九部分：Policy 自定义策略函数验证（policy-01 移植）
+### ====================================================================
+### 目的：验证 com.enotrust.policy.PolicyFunctionsExtension 的 location 约束评估
+### 前置条件：
+###   1. com.enotrust.policy.PolicyFunctionsExtension 已注册（META-INF/services）
+###   2. consumer-configuration.properties 已配置 edc.mock.region
+###      值 = us → 协商应被 TERMINATED（region 不等于 eu）
+###      值 = eu（或默认）→ 协商应 FINALIZED
+### 流程：9.1 建资产 → 9.2 建策略 → 9.3 建合约定义 → 9.4 查目录 → 9.5 协商 → 9.6 查状态
+### 注意：9.5 发起协商前，先从 9.4 的目录响应中复制 offer 的 @id 到 {{contract-offer-id}}
+
+### 9.1 创建资产（type=test，仅用于策略测试，不传数据）
+POST {{provider}}/management/v3/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@id": "test-document",
+  "properties": {
+    "name": "product description",
+    "contenttype": "application/json"
+  },
+  "dataAddress": {
+    "type": "test"
+  }
+}
+
+
+### 9.2 创建策略（location 约束：location 必须等于 eu）
+POST {{provider}}/management/v3/policydefinitions
+Content-Type: application/json
+
+{
+  "@context": {
+    "@vocab": "https://w3id.org/edc/v0.0.1/ns/",
+    "odrl": "http://www.w3.org/ns/odrl/2/"
+  },
+  "@id": "eu-policy",
+  "policy": {
+    "@context": "http://www.w3.org/ns/odrl.jsonld",
+    "@type": "Set",
+    "permission": [
+      {
+        "action": "use",
+        "constraint": {
+          "@type": "AtomicConstraint",
+          "leftOperand": "location",
+          "operator": { "@id": "odrl:eq" },
+          "rightOperand": "eu"
+        }
+      }
+    ],
+    "prohibition": [],
+    "obligation": []
+  }
+}
+
+
+### 9.3 创建合约定义（accessPolicy = contractPolicy = eu-policy，圈定 test-document）
+POST {{provider}}/management/v3/contractdefinitions
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@id": "1",
+  "accessPolicyId": "eu-policy",
+  "contractPolicyId": "eu-policy",
+  "assetsSelector": [{
+    "@type": "CriterionDto",
+    "operandLeft": "https://w3id.org/edc/v0.0.1/ns/id",
+    "operator": "=",
+    "operandRight": "test-document"
+  }]
+}
+
+
+### 9.4 Consumer 查询 Provider 目录（响应中可看到 offer 带 location 约束，记下 offer 的 @id）
+POST {{consumer}}/management/v3/catalog/request
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "counterPartyId": "provider",
+  "counterPartyAddress": "http://localhost:19194/protocol/2025-1",
+  "protocol": "dataspace-protocol-http:2025-1"
+}
+
+
+### 9.5 Consumer 发起合约协商（将 9.4 返回的 offer @id 填入 {{contract-offer-id}}）
+POST {{consumer}}/management/v3/contractnegotiations
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "ContractRequest",
+  "counterPartyId": "provider",
+  "counterPartyAddress": "http://localhost:19194/protocol/2025-1",
+  "protocol": "dataspace-protocol-http:2025-1",
+  "policy": {
+    "@context": "http://www.w3.org/ns/odrl.jsonld",
+    "@id": "MQ==:dGVzdC1kb2N1bWVudA==:YmE4M2EyZTQtMzM4Zi00N2U3LWIyZjctY2NjNzE3ZTFiYjRh",
+    "@type": "Offer",
+    "permission": [
+      {
+        "action": "use",
+        "target": "test-document",
+        "constraint": {
+          "@type": "AtomicConstraint",
+          "leftOperand": "location",
+          "operator": "eq",
+          "rightOperand": "eu"
+        }
+      }
+    ],
+    "assigner": "provider",
+    "target": "test-document"
+  }
+}
+
+
+### 9.6 查询协商状态（edc.mock.region=us → TERMINATED；=eu → FINALIZED）
+GET {{consumer}}/management/v3/contractnegotiations/59f1cfd5-040b-471f-bab0-0b24256cc2b1
+Content-Type: application/json

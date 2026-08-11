@@ -1,0 +1,21 @@
+version: "3.9"
+
+# 国产化数据库：openGauss（华为开源，Mulan PSL v2）
+# 用法：docker compose -f docker-compose.opengauss.yml up -d
+# 镜像说明：官方 opengauss/opengauss:latest（7.0.0-RC）在 Docker Desktop 上因 MOT 特性缺 libopenblas 无法启动（已知问题，
+# 见 https://discuss.opengauss.org/t/topic/729/2），因此使用社区轻量镜像 enmotech/opengauss-lite（移除 MOT，版本 5.1.0）。
+# 注意：镜像需要 --privileged；GS_PASSWORD 必填且需满足密码复杂度（大小写+数字+特殊字符）
+services:
+  opengauss:
+    image: enmotech/opengauss-lite:latest
+    container_name: enotrust-opengauss
+    privileged: true
+    environment:
+      GS_PASSWORD: ${GS_PASSWORD:-Edc@123456} # 仅本地开发默认值，生产必须覆盖
+    ports:
+      - "55432:5432"
+    volumes:
+      - opengauss_data:/var/lib/opengauss
+
+volumes:
+  opengauss_data:

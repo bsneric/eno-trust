@@ -1,0 +1,14 @@
+com.enotrust.runtime.SeedVaultExtension
+com.enotrust.runtime.DevTransferProcessApiExtension
+com.enotrust.health.HealthEndpointExtension
+com.enotrust.validation.AssetValidationExtension
+com.enotrust.file.FileTransferExtension
+com.enotrust.database.h2.H2DialectExtension
+com.enotrust.database.kingbase.KingbaseDialectExtension
+com.enotrust.database.opengauss.OpenGaussDialectExtension
+com.enotrust.database.polardb.PolarDbDialectExtension
+com.enotrust.blockchain.BlockchainEvidenceExtension
+com.enotrust.policy.PolicyFunctionsExtension
+com.enotrust.proxy.CustomProxyDataPlaneExtension
+com.enotrust.transfer.CustomFlowControllerExtension
+com.enotrust.gm.GmCryptoExtension

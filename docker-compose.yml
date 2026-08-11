@@ -1,0 +1,25 @@
+version: "3.9"
+
+services:
+  postgresql:
+    image: postgres:16-alpine
+    container_name: enotrust-edc-db
+    environment:
+      POSTGRES_DB: edc_provider
+      POSTGRES_USER: edc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-edc} # 仅本地开发默认值，生产必须通过环境变量覆盖
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./src/main/resources/db/init-postgresql.sql:/docker-entrypoint-initdb.d/init-postgresql.sql:ro
+      - ./initdb/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edc -d edc_provider"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
+    driver: local
