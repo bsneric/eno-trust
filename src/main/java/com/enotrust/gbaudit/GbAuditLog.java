@@ -63,6 +63,8 @@ public final class GbAuditLog {
     private volatile boolean enabled;
     private volatile Path dir;
     private volatile Path archiveDir;
+    /** 被清理删掉的日文件覆盖过的序号区间。<b>没有它，合法清理会被验成"删记录"。</b> */
+    private volatile Path tombstoneFile;
     private volatile int retentionDays = 180;
     private volatile int archiveRetentionDays = 365;
     private volatile String configuredCategories = "";
@@ -113,6 +115,7 @@ public final class GbAuditLog {
         }
         this.dir = dir.toAbsolutePath().normalize();
         this.archiveDir = this.dir.resolve("archive");
+        this.tombstoneFile = this.archiveDir.resolve("deleted-seqs.jsonl");
         try {
             if (enabled) {
                 Files.createDirectories(this.archiveDir);
@@ -276,6 +279,7 @@ public final class GbAuditLog {
         long seqGaps = 0;
         long unparsable = 0;
         List<Map<String, Object>> issues = new ArrayList<>();
+        Map<String, List<long[]>> tombstones = loadTombstones();
 
         for (AuditCategory cat : AuditCategory.values()) {
             List<Map<String, Object>> recs = loadAll(cat);
@@ -286,6 +290,7 @@ public final class GbAuditLog {
             for (Map<String, Object> r : recs) {
                 present.add(num(r.get("seq")));
             }
+            List<long[]> cleanedSeqs = tombstones.getOrDefault(cat.code(), List.of());
             long prevSeq = -1;
             String prevHash = null;
             String prevFile = null;
@@ -304,17 +309,27 @@ public final class GbAuditLog {
                 if (prevHash != null) {
                     if (seq != prevSeq + 1) {
                         long missing = 0;
+                        long cleaned = 0;
                         for (long s = prevSeq + 1; s < seq; s++) {
-                            if (!present.contains(s)) {
+                            if (present.contains(s)) {
+                                continue;
+                            }
+                            if (inTombstone(cleanedSeqs, s)) {
+                                // 这个序号所在的日文件是留存清理正常删掉的，不是被谁删了记录
+                                cleaned++;
+                            } else {
                                 missing++;
                             }
                         }
+                        seqGaps += cleaned;
                         if (missing == 0) {
-                            // 中间序号确实存在，只是落在别的日文件里（回填旧时间戳的合成记录），
-                            // 不是删除，单独计数不计入篡改
-                            seqOutOfOrder++;
+                            if (cleaned == 0) {
+                                // 中间序号确实存在，只是落在别的日文件里（回填旧时间戳的合成记录），
+                                // 不是删除，单独计数不计入篡改
+                                seqOutOfOrder++;
+                            }
                         } else {
-                            // 这些序号在全部日文件（含归档）里都找不到——只能是记录被删
+                            // 这些序号在全部日文件（含归档）里都找不到，且不在任何清理存根区间内
                             deletedInFile += missing;
                             if (issues.size() < 20) {
                                 issues.add(issue(cat, seq, "DELETION_IN_FILE",
@@ -394,7 +409,18 @@ public final class GbAuditLog {
                 Path target = archiveDir.resolve(f.getFileName().toString());
                 try {
                     Files.createDirectories(archiveDir);
-                    Files.move(f, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    if (Files.exists(target)) {
+                        // 同名归档文件已存在（跨实例复用目录、时钟回拨、回填同日期合成记录都会这样）。
+                        // 直接 move+REPLACE 会把已归档的历史记录整份丢掉，链校验随后报"删记录"。
+                        // 这里改成追加合并：行序不影响校验（verify 按 seq 排序）。
+                        String content = Files.readString(f, StandardCharsets.UTF_8);
+                        Files.writeString(target, content.endsWith("\n") ? content : content + "\n",
+                                StandardCharsets.UTF_8,
+                                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                        Files.delete(f);
+                    } else {
+                        Files.move(f, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
                     archived.add(f.getFileName().toString());
                 } catch (IOException e) {
                     failed.add(f.getFileName() + ": " + e.getMessage());
@@ -405,6 +431,9 @@ public final class GbAuditLog {
             LocalDate d = dateOf(f);
             if (d != null && d.isBefore(archiveCutoff)) {
                 try {
+                    // 删之前记下这个文件覆盖的序号区间：之后 verify 才能把
+                    // "合法清理留下的缺口"与"有人删了记录"分开报。
+                    recordTombstone(f);
                     Files.delete(f);
                     purged.add(f.getFileName().toString());
                 } catch (IOException e) {
@@ -613,6 +642,95 @@ public final class GbAuditLog {
     }
 
     // ── 文件读写工具 ────────────────────────────────────────────────────
+
+    /**
+     * 记录一个被清理掉的日文件覆盖过的序号区间。
+     *
+     * <p>不留这个存根，"留存期到了自动删文件"和"有人删了记录"在链校验里长得一模一样：
+     * 都是序号缺失、所有文件里都找不到。每次都报篡改，运维很快就不再看了。
+     * 存根写进 `archive/deleted-seqs.jsonl`，与日志同盘同权限——它能防误报，
+     * 但防不住有写权限的人伪造；这一层边界和哈希链本身一样。</p>
+     */
+    private void recordTombstone(Path file) {
+        long min = Long.MAX_VALUE;
+        long max = Long.MIN_VALUE;
+        try {
+            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                try {
+                    Map<?, ?> m = MAPPER.readValue(line, Map.class);
+                    Object s = m.get("seq");
+                    if (s instanceof Number n) {
+                        long v = n.longValue();
+                        min = Math.min(min, v);
+                        max = Math.max(max, v);
+                    }
+                } catch (Exception ignored) {
+                    // 解析不了的行走正常清理流程，不因为一行坏数据卡住留存
+                }
+            }
+        } catch (IOException e) {
+            return;
+        }
+        if (min == Long.MAX_VALUE) {
+            return;
+        }
+        String name = file.getFileName().toString();
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("category", name.contains("-") ? name.substring(0, name.indexOf('-')) : name);
+        t.put("from", min);
+        t.put("to", max);
+        t.put("file", name);
+        t.put("at", Instant.now().toString());
+        try {
+            Files.createDirectories(archiveDir);
+            Files.writeString(tombstoneFile, MAPPER.writeValueAsString(t) + System.lineSeparator(),
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException ignored) {
+            // 存根写不进去只影响误报率，不影响清理本身，不阻断
+        }
+    }
+
+    /** 读回清理存根：category → 若干 [from, to] 序号区间。 */
+    private Map<String, List<long[]>> loadTombstones() {
+        Map<String, List<long[]>> out = new LinkedHashMap<>();
+        if (tombstoneFile == null || !Files.exists(tombstoneFile)) {
+            return out;
+        }
+        try {
+            for (String line : Files.readAllLines(tombstoneFile, StandardCharsets.UTF_8)) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                try {
+                    Map<?, ?> m = MAPPER.readValue(line, Map.class);
+                    Object f = m.get("from");
+                    Object t = m.get("to");
+                    if (f instanceof Number a && t instanceof Number b) {
+                        out.computeIfAbsent(String.valueOf(m.get("category")), k -> new ArrayList<>())
+                                .add(new long[]{a.longValue(), b.longValue()});
+                    }
+                } catch (Exception ignored) {
+                    // 坏存根行跳过：宁可多报一条删除，也不要因为存根坏了让整次校验失败
+                }
+            }
+        } catch (IOException ignored) {
+            return out;
+        }
+        return out;
+    }
+
+    private static boolean inTombstone(List<long[]> ranges, long seq) {
+        for (long[] r : ranges) {
+            if (seq >= r[0] && seq <= r[1]) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private List<Map<String, Object>> loadAll(AuditCategory cat) {
         List<Map<String, Object>> out = new ArrayList<>();
