@@ -129,3 +129,171 @@ Content-Type: application/json
 sequenceNum: {{seq}}
 
 {"query": "night=1"}
+
+
+### ══════════════════════════════════════════════════════════════
+### 9. edc 模式：交付正文取自资产声明的数据地址（gb.delivery.source=edc）
+###
+### 前提：
+###   1) 配置 gb.delivery.source=edc（provider-configuration.properties 已给样例）
+###   2) 已按 linkage-api-test.http 第 1–4 步拿到 contractId / strategyId / 授权码
+###   3) 数据源必须是 HTTPS——EDC 0.18 的 HttpData 地址校验强制 HTTPS 且没有开关。
+###      本地自签证书需把 CA 导入 JVM truststore（-Djavax.net.ssl.trustStore），
+###      否则建资产阶段就被 400 拒，到不了取数这一步。
+### ══════════════════════════════════════════════════════════════
+
+@mgmt = http://localhost:19193/management
+@dpctrl = CTRL2026112800000000000000DP001
+@dppid = dp-http-001
+@dpauth = AUTH-DP-001
+@dpsrc = https://127.0.0.1:19281/hotel.json
+
+### 9.1 建资产：资产 id 即 productId，数据地址指向真实后端
+POST {{mgmt}}/v4/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "Asset",
+  "@id": "{{dppid}}",
+  "properties": {
+    "name": "酒店夜间事件统计",
+    "gb:productName": "酒店夜间事件统计（真实后端）",
+    "gb:dscription": "由本地 HTTPS 数据源提供",
+    "gb:connectorId": "provider-connector-001",
+    "gb:updatedAt": "1764200000000"
+  },
+  "dataAddress": { "type": "HttpData", "baseUrl": "{{dpsrc}}" }
+}
+
+### 9.2 取数：bodySource 必须是 EDC_DATA_PLANE，body 必须是数据源的内容
+POST {{base}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{dppid}}
+ctrlInstructiontId: {{dpctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{dpauth}}
+X-Forwarded-For: 127.0.0.1
+
+{"subjectId": "org-provider-001", "operation": "view"}
+
+> {%
+    client.test("正文来自数据面", function () {
+        client.assert(response.body.data.bodySource === "EDC_DATA_PLANE",
+            "bodySource 应为 EDC_DATA_PLANE，实际 " + response.body.data.bodySource);
+    });
+    client.test("响应带 SM3 摘要与字节数", function () {
+        client.assert(response.body.data.digest.length === 64, "digest 应为 64 位十六进制");
+        client.assert(response.body.data.bytes > 0, "bytes 应大于 0");
+    });
+    client.global.set("dpDigest1", response.body.data.digest);
+%}
+
+### 9.3 改数据源内容后重取：body 与 digest 必须变化（证明是活的取数，不是缓存/内存）
+### 手工把数据源文件改掉再执行本请求；digest 与 9.2 不同才算通过
+POST {{base}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{dppid}}
+ctrlInstructiontId: {{dpctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{dpauth}}
+X-Forwarded-For: 127.0.0.1
+
+{"subjectId": "org-provider-001", "operation": "view"}
+
+> {%
+    client.test("正文随数据源变化", function () {
+        client.assert(response.body.data.digest !== client.global.get("dpDigest1"),
+            "digest 未变化：正文可能来自缓存");
+    });
+%}
+
+### 9.4 负例：产品未登记资产 → 13000（不回落演示数据）
+### 注意 ACL 白名单会先拦（13000「未在 ACL 规则表内」），要验证本条需先把产品加进 gb.acl.rules
+POST {{base}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: dp-not-registered
+ctrlInstructiontId: {{dpctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{dpauth}}
+X-Forwarded-For: 127.0.0.1
+
+{}
+
+### 9.5 负例：数据源不可达 → 12005（不是 HTTP 500）
+### 把资产 baseUrl 改成 https://127.0.0.1:19999/none.json 后执行
+POST {{base}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{dppid}}
+ctrlInstructiontId: {{dpctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{dpauth}}
+X-Forwarded-For: 127.0.0.1
+
+{"subjectId": "org-provider-001", "operation": "view"}
+
+> {%
+    client.test("数据源不可达返回国标码", function () {
+        client.assert(response.body.code === "12005",
+            "应为 12005，实际 " + response.body.code);
+    });
+%}
+
+### 9.6 edc 模式不接受手工正文：/transferGrant → 12005（封堵旁路数据源）
+POST {{base}}/transferGrant
+Content-Type: application/json
+
+{
+  "ctrlInstructiontId": "{{dpctrl}}",
+  "productId": "{{dppid}}",
+  "authCode": "BYPASS",
+  "payload": "SHOULD-NOT-BE-ACCEPTED"
+}
+
+> {%
+    client.test("旁路被拒", function () {
+        client.assert(response.body.code === "12005", "应为 12005，实际 " + response.body.code);
+    });
+%}
+
+### 9.7 批量推（B.3）：edc 模式落盘并给 SM3 摘要，落盘不等于入库
+POST {{base}}/batchPush
+Content-Type: application/octet-stream
+sequenceNum: a1b2c3d4e5f60718293a4b5c6d7e8f91
+productId: {{dppid}}
+ctrlInstructiontId: {{dpctrl}}
+targetConnectorId: {{target}}
+sourceConnectorId: {{issuer}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{dpauth}}
+X-Forwarded-For: 127.0.0.1
+
+< ./push-sample.bin
+
+> {%
+    client.test("落盘给了路径与摘要", function () {
+        client.assert(!!response.body.data.spilledTo, "缺少 spilledTo");
+        client.assert(response.body.data.digestAlg === "SM3", "摘要算法应为 SM3");
+    });
+%}
+
+### 9.8 能力接口：delivery 段。IMPLEMENTED 以 successCount>0 为准，不是配置写没写 edc
+GET http://localhost:19191/api/gb/capabilities
+
+> {%
+    client.test("交付数据源已生效", function () {
+        var d = response.body.delivery;
+        client.assert(d.activeSource === "EDC_DATA_PLANE", "activeSource=" + d.activeSource);
+        client.assert(d.successCount > 0, "尚无成功取数记录");
+        client.assert(d.status === "IMPLEMENTED", "status=" + d.status);
+    });
+%}
+

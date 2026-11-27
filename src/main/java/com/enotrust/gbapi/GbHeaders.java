@@ -65,6 +65,16 @@ public final class GbHeaders {
      * @return 校验结果，code=10000 表示通过
      */
     public ValidationResult validate(String body) {
+        return validate(body == null ? null : body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 按原始字节校验。批量流接口（B.3/B.5）报文是二进制，必须用这个入口，
+     * 否则 bodyHash 会因为字符集转换对不上。
+     *
+     * @param body 原始请求体字节；可为 null
+     */
+    public ValidationResult validate(byte[] body) {
         List<String> missing = new ArrayList<>();
         if (isBlank(sequenceNum)) missing.add("sequenceNum");
         if (isBlank(productId)) missing.add("productId");
@@ -90,7 +100,7 @@ public final class GbHeaders {
         }
 
         if (bodyHash != null && !bodyHash.isBlank()) {
-            String actual = Sm3.hash(body == null ? "" : body);
+            String actual = Sm3.hash(body);
             if (!actual.equalsIgnoreCase(bodyHash)) {
                 return ValidationResult.fail(GbReturnCode.FORMAT_ERROR,
                         "bodyHash 与请求体 SM3 摘要不一致");

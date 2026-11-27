@@ -1,5 +1,8 @@
 package com.enotrust.transfercn;
 
+import com.enotrust.blockchain.evidence.Sm3;
+import com.enotrust.delivery.DeliverySource;
+import com.enotrust.delivery.SpillStore;
 import com.enotrust.gbaudit.AuditCategory;
 import com.enotrust.gbaudit.AuditContext;
 import com.enotrust.gbaudit.GbAuditLog;
@@ -24,6 +27,8 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -38,8 +43,10 @@ import java.util.UUID;
  * 授权码必须绑定数字合约与策略，合约须生效且未被终止，本次行为须通过四态决策。
  * 遗留的 /transferGrant 手工授权一律拒绝，不再当"演示通过"。</p>
  *
- * <p>诚实边界：数据正文仍是进程内演示数据源，未接 EDC DataPlane/DPS；
- * 响应 note 明确标注，不冒充真实交付。</p>
+ * <p><b>交付正文</b>由 {@link DeliverySource} 决定：{@code gb.delivery.source=edc} 时
+ * 按数据产品的资产声明经 EDC 数据面管线取数；{@code demo} 时才读进程内演示数据。
+ * 响应里的 {@code bodySource} 如实写明这一次的正文到底从哪来，
+ * 配了真实数据源却取不到数一律返回错误码，不回落演示数据。</p>
  */
 @Path("/")
 @Consumes(MediaType.APPLICATION_JSON)
@@ -48,12 +55,17 @@ public class TransferApiController {
 
     private final TransferStore store;
     private final DeliveryGateService gate;
+    private final DeliverySource delivery;
+    private final SpillStore spill;
     private final ObjectMapper mapper = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-    public TransferApiController(TransferStore store, DeliveryGateService gate) {
+    public TransferApiController(TransferStore store, DeliveryGateService gate,
+                                 DeliverySource delivery, SpillStore spill) {
         this.store = store;
         this.gate = gate;
+        this.delivery = delivery;
+        this.spill = spill;
     }
 
     /** 7.3.1 API 数据接口（B.1/B.2）。 */
@@ -99,18 +111,31 @@ public class TransferApiController {
             return blocked(gr, h, "DATA_API", t0, hh);
         }
 
-        String payload = store.payload(h.productId());
-        auditBusiness("DATA_API", h, "SUCCESS", t0,
-                payload == null ? 0 : payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, hh);
+        DeliverySource.Fetched f;
+        try {
+            f = delivery.fetch(h.productId(), h.issuerConnectorId(), gr.contractId());
+        } catch (DeliverySource.DeliverySourceUnavailable e) {
+            auditBusiness("DATA_API", h, "DELIVERY_SOURCE_ERROR", t0, 0,
+                    e.code() + " " + e.getMessage(), hh);
+            return Response.ok(GbResponse.error(e.code(), e.getMessage())).build();
+        } catch (RuntimeException e) {
+            // 兜底：交付链路任何未受检异常都必须落成国标返回码，
+            // 不能把 500 抛给调用方——500 无法区分"服务不可用"和"数据源不可达"。
+            auditBusiness("DATA_API", h, "DELIVERY_SOURCE_ERROR", t0, 0,
+                    GbReturnCode.INTERFACE_UNAVAILABLE + " " + e, hh);
+            return Response.ok(GbResponse.error(GbReturnCode.INTERFACE_UNAVAILABLE,
+                    "交付取数异常：" + e.getClass().getSimpleName())).build();
+        }
+        auditBusiness("DATA_API", h, "SUCCESS", t0, f.body().length, hh);
         Map<String, Object> data = new LinkedHashMap<>(gr.toData());
         data.put("sequenceNum", h.sequenceNum());
         data.put("bodyHashVerified", h.bodyHash() != null);
-        data.put("note", "进程内演示数据源；真实交付应接 EDC DataPlane/DPS。合约与策略闸门已实际执行");
+        putBodyFacts(data, f);
         Map<String, Object> header = new LinkedHashMap<>();
-        header.put("Content-Type", MediaType.APPLICATION_JSON);
-        header.put("X-Demo-Source", "enotrust-transfercn");
+        header.put("Content-Type", contentType(f));
+        header.put("X-Delivery-Source", f.source());
         return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "请求成功",
-                data, header, payload == null ? "" : payload)).build();
+                data, header, decodeBody(f))).build();
     }
 
     /** 7.3.2 批量数据流（推）（B.3/B.4）。Body 是二进制流，方法级覆盖类级 JSON Consumes。 */
@@ -128,13 +153,14 @@ public class TransferApiController {
             @HeaderParam("bodyHash") String bodyHash,
             @HeaderParam("traceId") String traceId,
             @HeaderParam("streamId") String streamId,
+            @HeaderParam("X-Forwarded-For") String xForwardedFor,
             @Context HttpHeaders hh,
-            String body) {
+            byte[] body) {
         long t0 = System.nanoTime();
 
         Map<String, String> raw = headers(sequenceNum, productId,
                 ctrlInstructiontId != null ? ctrlInstructiontId : ctrlInstructionIdAlias,
-                targetConnectorId, sourceConnectorId, connectorProof, bodyHash, null);
+                targetConnectorId, sourceConnectorId, connectorProof, bodyHash, xForwardedFor);
         if (traceId != null) raw.put("traceId", traceId);
         if (streamId != null) raw.put("streamId", streamId);
         GbHeaders h = GbHeaders.from(raw);
@@ -149,20 +175,47 @@ public class TransferApiController {
         Response aclDenied = dataAccess(h, "BATCH_PUSH", t0, hh);
         if (aclDenied != null) return aclDenied;
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
-                extractAuthCode(body, connectorProof));
+                extractAuthCode(textOf(body), connectorProof));
         if (rr.code() != null) {
             auditBusiness("BATCH_PUSH", h, "DENIED_GRANT", t0, 0, hh);
             return Response.ok(GbResponse.error(rr.code(), rr.detail())).build();
         }
-        var gr = gate.check(rr.grant(), DeliveryGateService.contextFrom(headerMap(h), parseObject(body)));
+        var gr = gate.check(rr.grant(), DeliveryGateService.contextFrom(headerMap(h), parseObject(textOf(body))));
         if (!gr.pass()) {
             return blocked(gr, h, "BATCH_PUSH", t0, hh);
         }
-        store.payload(productId, body);
-        auditBusiness("BATCH_PUSH", h, "SUCCESS", t0, body == null ? 0 : body.length(), hh);
+
+        byte[] pushed = body == null ? new byte[0] : body;
         Map<String, Object> data = new LinkedHashMap<>(gr.toData());
-        data.put("note", "批量推已接收（演示）");
-        data.put("bytes", body == null ? 0 : body.length());
+        data.put("bytes", pushed.length);
+        if (DeliverySource.MODE_EDC.equals(delivery.mode())) {
+            // 真实数据源模式下，推送正文必须落到可指认的位置。
+            // 落不了盘就报错——退回内存会让"推送成功"在重启后无从核对。
+            if (!spill.enabled()) {
+                auditBusiness("BATCH_PUSH", h, "SPILL_DISABLED", t0, pushed.length,
+                        "gb.delivery.source=edc 但未启用落地目录", hh);
+                return Response.ok(GbResponse.error(GbReturnCode.INTERFACE_UNAVAILABLE,
+                        "gb.delivery.source=edc 但未启用落地目录（gb.delivery.spill.enabled / "
+                                + "gb.delivery.spill.dir），拒绝把推送正文写入进程内存")).build();
+            }
+            try {
+                SpillStore.Spilled s = spill.spill(h.productId(), h.sequenceNum(), pushed);
+                data.put("spilledTo", s.path().toString());
+                data.put("digest", s.digest());
+                data.put("digestAlg", "SM3");
+                data.put("note", "批量推正文已按原始字节落盘并给出 SM3 摘要；"
+                        + "落盘不等于入库——该文件未登记为资产，/batchPull 不会自动看到它，"
+                        + "需由数据提供方在管理面登记指向该文件的资产");
+            } catch (IOException e) {
+                auditBusiness("BATCH_PUSH", h, "SPILL_FAILED", t0, pushed.length, e.getMessage(), hh);
+                return Response.ok(GbResponse.error(GbReturnCode.INTERFACE_UNAVAILABLE,
+                        "批量推落盘失败：" + e.getMessage())).build();
+            }
+        } else {
+            store.payload(h.productId(), textOf(body));
+            data.put("note", "批量推已接收（进程内演示数据源，重启即丢）");
+        }
+        auditBusiness("BATCH_PUSH", h, "SUCCESS", t0, pushed.length, hh);
         return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "请求成功", data, null, null)).build();
     }
 
@@ -210,15 +263,29 @@ public class TransferApiController {
         if (!gr.pass()) {
             return blocked(gr, h, "BATCH_PULL", t0, hh);
         }
-        String payload = store.payload(productId);
-        auditBusiness("BATCH_PULL", h, "SUCCESS", t0,
-                payload == null ? 0 : payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, hh);
+        DeliverySource.Fetched f;
+        try {
+            f = delivery.fetch(h.productId(), h.issuerConnectorId(), gr.contractId());
+        } catch (DeliverySource.DeliverySourceUnavailable e) {
+            auditBusiness("BATCH_PULL", h, "DELIVERY_SOURCE_ERROR", t0, 0,
+                    e.code() + " " + e.getMessage(), hh);
+            return Response.ok(GbResponse.error(e.code(), e.getMessage())).build();
+        } catch (RuntimeException e) {
+            auditBusiness("BATCH_PULL", h, "DELIVERY_SOURCE_ERROR", t0, 0,
+                    GbReturnCode.INTERFACE_UNAVAILABLE + " " + e, hh);
+            return Response.ok(GbResponse.error(GbReturnCode.INTERFACE_UNAVAILABLE,
+                    "交付取数异常：" + e.getClass().getSimpleName())).build();
+        }
+        auditBusiness("BATCH_PULL", h, "SUCCESS", t0, f.body().length, hh);
         Map<String, Object> header = new LinkedHashMap<>();
-        header.put("X-Demo-Source", "enotrust-transfercn-batch");
+        header.put("Content-Type", contentType(f));
+        header.put("X-Delivery-Source", f.source());
         Map<String, Object> data = new LinkedHashMap<>(gr.toData());
-        data.put("note", "B.6 无额外响应参数，报文内容为二进制数据流");
+        putBodyFacts(data, f);
+        data.put("note", "B.6 无额外响应参数，报文内容为二进制数据流；"
+                + "正文来源见 bodySource，SM3 摘要可用于核对完整性");
         return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "请求成功",
-                data, header, payload == null ? "" : payload)).build();
+                data, header, decodeBody(f))).build();
     }
 
     /** 7.3.3 数据传输协商（B.7/B.8）。 */
@@ -331,14 +398,27 @@ public class TransferApiController {
         GbAuthService.shared().register(authCode, authIdentity, 1,
                 "CONTRACT", expiryMs > 0 ? expiryMs - System.currentTimeMillis() : 0);
         String payload = text(req, "payload");
-        if (payload != null) store.payload(productId, payload);
+        boolean payloadIgnored = false;
+        if (payload != null) {
+            if (DeliverySource.MODE_EDC.equals(delivery.mode())) {
+                // 真实数据源模式下正文由资产声明决定，这里再塞一个 payload
+                // 就成了绕过资产库的旁路数据源，必须拒绝写入。
+                payloadIgnored = true;
+            } else {
+                store.payload(productId, payload);
+            }
+        }
 
         Map<String, Object> out = new LinkedHashMap<>(gr.toData());
         out.put("authCode", authCode);
         out.put("ctrlInstructiontId", ctrl);
         out.put("productId", productId);
         out.put("expiryMs", expiryMs);
-        out.put("note", "授权由合约+策略模块校验后下发；/data 交付时仍会重跑四态决策");
+        out.put("payloadAccepted", !payloadIgnored);
+        out.put("note", payloadIgnored
+                ? "授权由合约+策略模块校验后下发；gb.delivery.source=edc，payload 已被忽略——"
+                        + "交付正文取自数据产品的资产数据地址，/data 时仍会重跑四态决策"
+                : "授权由合约+策略模块校验后下发；/data 交付时仍会重跑四态决策");
         return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "授权已下发", out, null, null)).build();
     }
 
@@ -350,6 +430,13 @@ public class TransferApiController {
         if (req == null) {
             return Response.status(400).entity(
                     GbResponse.validationError(GbReturnCode.EMPTY_BODY, "请求数据包为空")).build();
+        }
+        if (DeliverySource.MODE_EDC.equals(delivery.mode())) {
+            // edc 模式下这条路径既是"绕过合约"又是"绕过资产库"，两个口子都不能留。
+            return Response.ok(GbResponse.error(GbReturnCode.INTERFACE_UNAVAILABLE,
+                    "gb.delivery.source=edc 时不接受手工授权与手工正文；"
+                            + "请用 /transferAuthorize 由合约+策略下发授权，"
+                            + "正文由资产数据地址决定")).build();
         }
         String ctrl = text(req, "ctrlInstructiontId");
         if (ctrl == null) ctrl = text(req, "ctrlInstructionId");
@@ -376,6 +463,50 @@ public class TransferApiController {
     }
 
     // ── helpers ────────────────────────────────────────────────────────
+    /**
+     * 把"这次正文到底从哪来"写进响应 data。
+     *
+     * <p>四个字段是检查工具判定"交付正文是否来自真实数据源"的唯一依据：
+     * bodySource（来源标识）、dataAddressType（资产声明类型）、bytes、SM3 摘要。
+     * 演示模式与真实模式的区别在响应里必须一眼看得出来。</p>
+     */
+    private void putBodyFacts(Map<String, Object> data, DeliverySource.Fetched f) {
+        byte[] body = f.body() == null ? new byte[0] : f.body();
+        data.put("bodySource", f.source());
+        data.put("dataAddressType", f.dataAddressType() == null ? "" : f.dataAddressType());
+        data.put("assetId", f.assetId() == null ? "" : f.assetId());
+        data.put("bytes", body.length);
+        data.put("digest", Sm3.hash(body));
+        data.put("digestAlg", "SM3");
+        if ("EDC_DATA_PLANE".equals(f.source())) {
+            data.put("note", "正文由 EDC 数据面按资产声明的数据地址（" + f.dataAddressType()
+                    + "）取回；合约与策略闸门已实际执行");
+        } else {
+            data.put("note", "正文来自进程内演示数据，不是真实数据源；合约与策略闸门已实际执行");
+        }
+    }
+
+    private static String contentType(DeliverySource.Fetched f) {
+        String ct = f.contentType();
+        return ct == null || ct.isBlank() ? MediaType.APPLICATION_JSON : ct;
+    }
+
+    /**
+     * 正文字节 → 报文体字符串。
+     *
+     * <p>B.1/B.2 的报文体是结构化报文，二进制本应走 B.5/B.6 流式接口。
+     * 这里按 UTF-8 解码让文本类数据可直接读取，同时返回 bytes 与 SM3 摘要，
+     * 调用方据此能判断是否发生了字符集损失——不假装二进制也是纯文本。</p>
+     */
+    private static String decodeBody(DeliverySource.Fetched f) {
+        byte[] b = f.body();
+        return b == null ? "" : new String(b, StandardCharsets.UTF_8);
+    }
+
+    private static String textOf(byte[] body) {
+        return body == null ? null : new String(body, StandardCharsets.UTF_8);
+    }
+
     /** 授权码来源：Body 里的 authCode 字段，或 connectorProof 头。 */
     private String extractAuthCode(String body, String connectorProof) {
         JsonNode req = parse(body);

@@ -88,6 +88,7 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             root.put("network", network());
             root.put("transport", transport());
             root.put("catalog", catalog());
+            root.put("delivery", delivery());
             root.put("logging", logging());
             root.put("statusReport", statusReport());
             root.put("security", security());
@@ -210,6 +211,70 @@ public class GbCapabilitiesExtension implements ServiceExtension {
                 c.put("detail", "gb.catalog.source=demo，检索读进程内演示条目");
             }
             return c;
+        }
+
+        /**
+         * 7.3 交付正文数据源。
+         *
+         * <p>判定标准是"真的从资产数据地址取到过正文"，不是"配置写了 edc"：
+         * 接了数据面但一次都没取过数记 CONFIG_ONLY；取过且最近一次失败记 PROBE_FAILED；
+         * 演示模式记 NOT_ENABLED——演示数据不能拿来证明真实交付能力。</p>
+         */
+        private Map<String, Object> delivery() {
+            Map<String, Object> d = new LinkedHashMap<>();
+            var src = com.enotrust.transfercn.TransferApiExtension.sharedDeliverySource();
+            var spill = com.enotrust.transfercn.TransferApiExtension.sharedSpillStore();
+            if (src == null) {
+                d.put("status", NOT_ENABLED);
+                d.put("detail", "交付扩展未初始化");
+                return d;
+            }
+            Map<String, Object> snap = src.snapshot();
+            d.putAll(snap);
+            if (spill != null) {
+                d.put("spill", spill.snapshot());
+            }
+
+            String active = String.valueOf(snap.get("activeSource"));
+            if ("EDC_DATA_PLANE".equals(active)) {
+                long ok = num(snap.get("successCount"));
+                long bad = num(snap.get("failureCount"));
+                Map<?, ?> last = snap.get("lastFetch") instanceof Map<?, ?> m ? m : Map.of();
+                Map<?, ?> lastOk = snap.get("lastSuccess") instanceof Map<?, ?> m ? m : Map.of();
+                boolean degraded = "FAILED".equals(String.valueOf(last.get("result")));
+                if (ok == 0 && degraded) {
+                    d.put("status", PROBE_FAILED);
+                    d.put("detail", "数据面已接线，但从未成功取到正文；最近一次失败：" + last.get("error"));
+                } else if (ok == 0) {
+                    d.put("status", CONFIG_ONLY);
+                    d.put("detail", "已接数据面，但尚无一次成功取数记录，不能证明交付链路可用");
+                } else {
+                    // 有过成功取数就说明链路真的通过；最近一次失败单列 degraded，
+                    // 不拿一次临时故障抹掉历史成功，也不把失败藏起来。
+                    d.put("status", IMPLEMENTED);
+                    d.put("degraded", degraded);
+                    d.put("boundary", "交付正文按资产声明的数据地址经数据面管线取回，成功 "
+                            + ok + " 次、失败 " + bad + " 次；最近一次成功取数 "
+                            + lastOk.get("bytes") + " 字节（类型 " + lastOk.get("dataAddressType") + "）。"
+                            + "本运行时未装配 data-plane-public-api，EDR 通道对标准 DSP 消费者不可用，"
+                            + "国标交付走进程内管线，两者共用同一份资产数据地址");
+                    if (degraded) {
+                        d.put("detail", "最近一次取数失败（历史成功 " + ok + " 次）：" + last.get("error"));
+                    }
+                }
+            } else if ("UNAVAILABLE".equals(active)) {
+                d.put("status", PROBE_FAILED);
+                d.put("detail", "配置 gb.delivery.source=edc，但 AssetIndex 或数据面管线不可用；"
+                        + "交付返回 12005");
+            } else {
+                d.put("status", NOT_ENABLED);
+                d.put("detail", "gb.delivery.source=demo，交付正文读进程内演示数据，不代表真实数据源");
+            }
+            return d;
+        }
+
+        private static long num(Object o) {
+            return o instanceof Number n ? n.longValue() : 0L;
         }
 
         /** SC-07/SC-08/IAM-09/IAM-10/IAM-13 日志。状态与计数全部来自实际落盘的审计日志。 */

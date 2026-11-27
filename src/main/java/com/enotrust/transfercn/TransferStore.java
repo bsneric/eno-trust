@@ -45,6 +45,11 @@ public final class TransferStore {
         return payloads.get(productId);
     }
 
+    /** 进程内演示正文的条数，供能力接口如实反映"当前有多少条演示数据"。 */
+    public int payloadCount() {
+        return payloads.size();
+    }
+
     public void session(String sequenceNum, TransferSession s) {
         sessions.put(sequenceNum, s);
     }
