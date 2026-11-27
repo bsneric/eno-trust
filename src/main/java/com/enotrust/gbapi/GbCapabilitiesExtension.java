@@ -87,6 +87,7 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             root.put("connector", connectorIdentity());
             root.put("network", network());
             root.put("transport", transport());
+            root.put("catalog", catalog());
             root.put("logging", logging());
             root.put("statusReport", statusReport());
             root.put("security", security());
@@ -173,6 +174,42 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             n.put("status", IMPLEMENTED);
             n.put("boundary", "配置项齐全；专线/高速数据网的实际链路连通性未验证（需运营商环境，待举证）");
             return n;
+        }
+
+        /**
+         * 7.2 目录数据源。区分"配了 edc"与"真的读到资产"：
+         * 配了 edc 而 AssetIndex 不可用记 PROBE_FAILED（配置声明与运行事实不一致），
+         * 接上了但资产库是空的记 CONFIG_ONLY——空目录不能证明检索可用。
+         */
+        private Map<String, Object> catalog() {
+            Map<String, Object> c = new LinkedHashMap<>();
+            var src = com.enotrust.catalog.CatalogApiExtension.sharedSource();
+            if (src == null) {
+                c.put("status", NOT_ENABLED);
+                c.put("detail", "目录扩展未初始化");
+                return c;
+            }
+            Map<String, Object> snap = src.snapshot();
+            c.putAll(snap);
+            boolean edc = "EDC_ASSET_INDEX".equals(snap.get("activeSource"));
+            Object cnt = snap.get("assetCount");
+            long n = cnt instanceof Number ? ((Number) cnt).longValue() : -1L;
+            if (edc && n > 0) {
+                c.put("status", IMPLEMENTED);
+                c.put("boundary", "目录读 EDC AssetIndex，资产增删即时反映在国标检索；"
+                        + "关键词与分页在内存完成，资产数超过 maxScan 需下推 QuerySpec 过滤；"
+                        + "跨连接器目录（FederatedCatalog）未接入");
+            } else if (edc) {
+                c.put("status", CONFIG_ONLY);
+                c.put("detail", "已接 AssetIndex，但资产库为空，检索结果为空");
+            } else if (Boolean.TRUE.equals(snap.get("edcConfigured"))) {
+                c.put("status", PROBE_FAILED);
+                c.put("detail", "配置 gb.catalog.source=edc，但 AssetIndex 服务不可用；检索返回 12005");
+            } else {
+                c.put("status", NOT_ENABLED);
+                c.put("detail", "gb.catalog.source=demo，检索读进程内演示条目");
+            }
+            return c;
         }
 
         /** SC-07/SC-08/IAM-09/IAM-10/IAM-13 日志。状态与计数全部来自实际落盘的审计日志。 */

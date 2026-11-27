@@ -35,11 +35,13 @@ import java.util.Map;
 public class CatalogApiController {
 
     private final CatalogStore store;
+    private final CatalogAssetSource source;
     private final ObjectMapper mapper = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-    public CatalogApiController(CatalogStore store) {
+    public CatalogApiController(CatalogStore store, CatalogAssetSource source) {
         this.store = store;
+        this.source = source;
     }
 
     /** 7.2.1 目录检索（附录 A.1/A.2）。 */
@@ -86,8 +88,15 @@ public class CatalogApiController {
                     GbReturnCode.FORMAT_ERROR, "offset/limit 非法或 limit>1000")).build();
         }
 
-        List<CatalogEntry> page = store.search(keywords, order, offset, limit);
-        int total = store.search(keywords, order, 0, Integer.MAX_VALUE).size();
+        List<CatalogEntry> page;
+        int total;
+        try {
+            page = source.search(keywords, order, offset, limit);
+            total = source.count(keywords);
+        } catch (CatalogAssetSource.CatalogSourceUnavailable e) {
+            return Response.ok(GbResponse.catalog(
+                    GbReturnCode.INTERFACE_UNAVAILABLE, e.getMessage(), null)).build();
+        }
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("total", String.valueOf(total));
@@ -101,6 +110,7 @@ public class CatalogApiController {
             resultData.add(item);
         }
         data.put("resultData", resultData);
+        data.put("source", source.edcActive() ? "EDC_ASSET_INDEX" : "LOCAL_DEMO");
         return Response.ok(GbResponse.catalog(GbReturnCode.SUCCESS, "请求成功", data)).build();
     }
 
@@ -139,7 +149,13 @@ public class CatalogApiController {
             return Response.status(400).entity(GbResponse.validationError(
                     GbReturnCode.REQUIRED_EMPTY, "productId 为必填")).build();
         }
-        CatalogEntry entry = store.find(pid);
+        CatalogEntry entry;
+        try {
+            entry = source.find(pid);
+        } catch (CatalogAssetSource.CatalogSourceUnavailable e) {
+            return Response.ok(GbResponse.catalog(
+                    GbReturnCode.INTERFACE_UNAVAILABLE, e.getMessage(), null)).build();
+        }
         if (entry == null) {
             return Response.ok(GbResponse.catalog(GbReturnCode.UNKNOWN, "数据产品不存在", null)).build();
         }
@@ -151,7 +167,10 @@ public class CatalogApiController {
         product.put("connectorId", entry.connectorId());
         product.put("metadata", entry.metadata());
         product.put("updatedAt", entry.updatedAt());
-        product.put("note", "本地演示目录条目；真实产品应接 EDC AssetIndex/FederatedCatalog");
+        product.put("source", entry.source());
+        product.put("note", CatalogEntry.SOURCE_EDC_ASSET.equals(entry.source())
+                ? "来自 EDC AssetIndex：资产管理面里的资产即数据产品，属性 gb:* 映射为国标字段"
+                : "进程内演示条目（gb.catalog.source=demo）；未接 EDC AssetIndex");
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("product", product);
         return Response.ok(GbResponse.catalog(GbReturnCode.SUCCESS, "请求成功", data)).build();
@@ -161,6 +180,14 @@ public class CatalogApiController {
     @POST
     @Path("/catalogRegister")
     public Response register(String body) {
+        if (source.edcConfigured()) {
+            // edc 模式下检索读 AssetIndex，这里注册的条目不会被搜到——不制造"注册了却查不到"的假象
+            return Response.ok(Map.of(
+                    "status", GbReturnCode.INTERFACE_UNAVAILABLE,
+                    "message", "当前 gb.catalog.source=edc，演示注册不参与检索；"
+                            + "请经 Management API POST /management/v4/assets 建资产，"
+                            + "资产 id 即 productId")).build();
+        }
         JsonNode req = parse(body);
         if (req == null) {
             return Response.status(400).entity(
