@@ -117,3 +117,62 @@ issuerConnectorId: {{issuer}}
 connectorProof: {{proof}}
 
 {"productId": "{{pid}}"}
+
+### ====================================================================
+### 7. edc 模式（gb.catalog.source=edc）：产品来自 EDC AssetIndex
+### ====================================================================
+### 前提：配置里 gb.catalog.source=edc
+### 映射约定：Asset.id 即 productId；国标字段取 gb:* 属性
+### 注意端口不同：管理面 19193，国标接口 19191
+
+### 7.1 经 Management API 建资产（资产 id 即 productId）
+POST http://localhost:19193/management/v4/assets
+Content-Type: application/json
+
+{
+  "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
+  "@type": "Asset",
+  "@id": "prod-hotel-night-001",
+  "properties": {
+    "name": "酒店夜间监护数据",
+    "gb:productName": "酒店夜间监护数据产品",
+    "gb:dscription": "60GHz 毫米波雷达夜间呼吸心率时序，按小时聚合，脱敏后交付",
+    "gb:connectorId": "connector-hotel-a",
+    "gb:metadata": "region=110000;level=sensitive",
+    "gb:updatedAt": "1764268800000"
+  },
+  "dataAddress": { "type": "HttpData", "baseUrl": "https://example.com/data" }
+}
+
+### 7.2 检索应命中刚建的资产（data.source=EDC_ASSET_INDEX）
+POST {{base}}/catalogSearch
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: prod-hotel-night-001
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{proof}}
+
+{"keywords": "", "order": "dsc", "offset": "0", "limit": "20"}
+
+### 7.3 详情应带 source=EDC_ASSET，字段来自 gb:* 属性
+POST {{base}}/catalogDetail
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: prod-hotel-night-001
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{proof}}
+
+{"productId": "prod-hotel-night-001"}
+
+### 7.4 edc 模式下演示注册被拒（预期 12005，避免"注册了却查不到"）
+POST {{base}}/catalogRegister
+Content-Type: application/json
+
+{"productId": "demo-ignored", "productName": "演示条目", "dscription": "不应生效"}
+
+### 7.5 删资产后检索应立即为空（证明读的是活的资产库，不是缓存）
+DELETE http://localhost:19193/management/v4/assets/prod-hotel-night-001
