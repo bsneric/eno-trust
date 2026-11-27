@@ -35,8 +35,8 @@ public class UsageControlApiExtension implements ServiceExtension {
     public void initialize(ServiceExtensionContext context) {
         boolean strict = context.getSetting(SETTING_STRICT_SIGNATURE, false);
 
-        StrategyStore strategyStore = new StrategyStore();
-        // 与合约模块共享同一实例：异常中止才能真实联动合约状态。
+        // 三处共享同一实例：异常中止联动合约状态；策略下发与交付闸门看到同一份策略。
+        StrategyStore strategyStore = StrategyStore.shared();
         ContractStore contractStore = ContractStore.shared();
         StrategyParser parser = new StrategyParser();
         DecisionService decisionService = new DecisionService(strategyStore, contractStore);

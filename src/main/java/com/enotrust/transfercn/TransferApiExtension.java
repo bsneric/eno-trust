@@ -13,8 +13,6 @@ import org.eclipse.edc.web.spi.WebService;
  */
 public class TransferApiExtension implements ServiceExtension {
 
-    private static final TransferStore SHARED = new TransferStore();
-
     @Inject
     private WebService webService;
 
@@ -25,12 +23,18 @@ public class TransferApiExtension implements ServiceExtension {
 
     @Override
     public void initialize(ServiceExtensionContext context) {
-        webService.registerResource(new TransferApiController(SHARED));
+        // 必须用 TransferStore.shared()：此前这里另 new 了一个实例，
+        // 与授权接口看到的不是同一份数据——和 ContractStore 踩过的是同一个坑。
+        TransferStore store = TransferStore.shared();
+        var gate = new com.enotrust.transfercn.DeliveryGateService(
+                com.enotrust.contract.store.ContractStore.shared(),
+                com.enotrust.usagecontrol.store.StrategyStore.shared());
+        webService.registerResource(new TransferApiController(store, gate));
         context.getMonitor().info("TransferApiExtension: 国标数据交付接口已注册于 /api；"
-                + "演示授权=" + SHARED.size());
+                + "合约+策略闸门已启用；授权=" + store.size());
     }
 
     public static TransferStore sharedTransfer() {
-        return SHARED;
+        return TransferStore.shared();
     }
 }

@@ -1,5 +1,11 @@
 ### 国标数据交付接口测试（NDI—TR—2025—05 附录 B）
 ### 前提：Provider 已启动于 localhost:19191
+###
+### ⚠ M5 联动修复后：本脚本的 /transferGrant 是遗留授权，未绑定合约与策略，
+###    /api/data 会以 13000 拒绝。完整正向链路请改用 linkage-api-test.http
+###    （合约发起→签署→策略下发→transferAuthorize→data）。
+###    本脚本保留用于验证请求头校验与负例；若要跑正向，请先执行 linkage 脚本前半段
+###    并用其 contractId/strategyId 调 /transferAuthorize 换取授权码。
 
 @base = http://localhost:19191/api
 @seq = a1b2c3d4e5f60718293a4b5c6d7e8f90

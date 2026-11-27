@@ -3,6 +3,7 @@ package com.enotrust.transfercn;
 import com.enotrust.gbapi.GbHeaders;
 import com.enotrust.gbapi.GbResponse;
 import com.enotrust.gbapi.GbReturnCode;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,6 +17,7 @@ import jakarta.ws.rs.core.Response;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 国标数据交付接口（NDI—TR—2025—05 第 7.3 节 + 附录 B）。
@@ -23,8 +25,12 @@ import java.util.Map;
  * <p>四个接口：API 数据接口（B.1/B.2）、批量流推（B.3/B.4）、批量流拉（B.5/B.6）、
  * 传输协商（B.7/B.8）。全部走 /api，与 EDC 原生 data plane 并存。</p>
  *
- * <p>诚实边界：数据传输用进程内演示数据源，未接 EDC DataPlane/DPS。
- * 响应里 note 字段明确标注，不冒充真实交付。</p>
+ * <p><b>M5 修复</b>：所有交付接口先过 {@link DeliveryGateService}——
+ * 授权码必须绑定数字合约与策略，合约须生效且未被终止，本次行为须通过四态决策。
+ * 遗留的 /transferGrant 手工授权一律拒绝，不再当"演示通过"。</p>
+ *
+ * <p>诚实边界：数据正文仍是进程内演示数据源，未接 EDC DataPlane/DPS；
+ * 响应 note 明确标注，不冒充真实交付。</p>
  */
 @Path("/")
 @Consumes(MediaType.APPLICATION_JSON)
@@ -32,11 +38,13 @@ import java.util.Map;
 public class TransferApiController {
 
     private final TransferStore store;
+    private final DeliveryGateService gate;
     private final ObjectMapper mapper = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-    public TransferApiController(TransferStore store) {
+    public TransferApiController(TransferStore store, DeliveryGateService gate) {
         this.store = store;
+        this.gate = gate;
     }
 
     /** 7.3.1 API 数据接口（B.1/B.2）。 */
@@ -62,17 +70,23 @@ public class TransferApiController {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
 
-        String grantErr = store.verifyGrant(h.ctrlInstructionId(), h.productId(),
+        var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, h.connectorProof()));
-        if (grantErr != null) {
-            return Response.ok(GbResponse.error(grantErr, null)).build();
+        if (rr.code() != null) {
+            return Response.ok(GbResponse.error(rr.code(), rr.detail())).build();
+        }
+
+        // 合约状态 + 四态决策闸门：不通过就不给数据。
+        var gr = gate.check(rr.grant(), DeliveryGateService.contextFrom(headerMap(h), parseObject(body)));
+        if (!gr.pass()) {
+            return blocked(gr);
         }
 
         String payload = store.payload(h.productId());
-        Map<String, Object> data = new LinkedHashMap<>();
+        Map<String, Object> data = new LinkedHashMap<>(gr.toData());
         data.put("sequenceNum", h.sequenceNum());
         data.put("bodyHashVerified", h.bodyHash() != null);
-        data.put("note", "进程内演示数据源；真实交付应接 EDC DataPlane/DPS");
+        data.put("note", "进程内演示数据源；真实交付应接 EDC DataPlane/DPS。合约与策略闸门已实际执行");
         Map<String, Object> header = new LinkedHashMap<>();
         header.put("Content-Type", MediaType.APPLICATION_JSON);
         header.put("X-Demo-Source", "enotrust-transfercn");
@@ -108,15 +122,20 @@ public class TransferApiController {
         if (!vr.ok) {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
-        String grantErr = store.verifyGrant(h.ctrlInstructionId(), h.productId(),
+        var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, connectorProof));
-        if (grantErr != null) {
-            return Response.ok(GbResponse.error(grantErr, null)).build();
+        if (rr.code() != null) {
+            return Response.ok(GbResponse.error(rr.code(), rr.detail())).build();
+        }
+        var gr = gate.check(rr.grant(), DeliveryGateService.contextFrom(headerMap(h), parseObject(body)));
+        if (!gr.pass()) {
+            return blocked(gr);
         }
         store.payload(productId, body);
-        return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "请求成功",
-                Map.of("note", "批量推已接收（演示）", "bytes", body == null ? 0 : body.length()),
-                null, null)).build();
+        Map<String, Object> data = new LinkedHashMap<>(gr.toData());
+        data.put("note", "批量推已接收（演示）");
+        data.put("bytes", body == null ? 0 : body.length());
+        return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "请求成功", data, null, null)).build();
     }
 
     /** 7.3.2 批量数据流（拉）（B.5/B.6）。 */
@@ -145,17 +164,22 @@ public class TransferApiController {
         if (!vr.ok) {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
-        String grantErr = store.verifyGrant(h.ctrlInstructionId(), h.productId(),
+        var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, connectorProof));
-        if (grantErr != null) {
-            return Response.ok(GbResponse.error(grantErr, null)).build();
+        if (rr.code() != null) {
+            return Response.ok(GbResponse.error(rr.code(), rr.detail())).build();
+        }
+        var gr = gate.check(rr.grant(), DeliveryGateService.contextFrom(headerMap(h), parseObject(body)));
+        if (!gr.pass()) {
+            return blocked(gr);
         }
         String payload = store.payload(productId);
         Map<String, Object> header = new LinkedHashMap<>();
         header.put("X-Demo-Source", "enotrust-transfercn-batch");
+        Map<String, Object> data = new LinkedHashMap<>(gr.toData());
+        data.put("note", "B.6 无额外响应参数，报文内容为二进制数据流");
         return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "请求成功",
-                Map.of("note", "B.6 无额外响应参数，报文内容为二进制数据流"),
-                header, payload == null ? "" : payload)).build();
+                data, header, payload == null ? "" : payload)).build();
     }
 
     /** 7.3.3 数据传输协商（B.7/B.8）。 */
@@ -195,8 +219,6 @@ public class TransferApiController {
             return Response.status(400).entity(GbResponse.validationError(
                     GbReturnCode.REQUIRED_EMPTY, "issuedTime 为必填（附录 B.7，标准原文类型写 Sting 为笔误）")).build();
         }
-        // 标准写长度 20 但未给格式，带时区的 ISO-8601 会超过 20；这里只校验非空，
-        // 长度异常写进响应 note 而不拒绝，避免把实现选择当成标准强制。
         boolean lengthNote = issuedTime.length() != 20;
 
         TransferSession s = new TransferSession(h.sequenceNum(), h.productId(),
@@ -215,7 +237,62 @@ public class TransferApiController {
         return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "请求成功", data, null, null)).build();
     }
 
-    /** 本地注册授权（非国标接口，演示用）。 */
+    /**
+     * 合规授权下发（非国标接口，M5 新增）：合约+策略模块校验通过后下发授权码。
+     * 这是 /data 认可的授权来源；此前 /transferGrant 手工登记的授权已被闸门拒绝。
+     */
+    @POST
+    @Path("/transferAuthorize")
+    public Response authorize(String body) {
+        JsonNode req = parse(body);
+        if (req == null) {
+            return Response.status(400).entity(
+                    GbResponse.validationError(GbReturnCode.EMPTY_BODY, "请求数据包为空")).build();
+        }
+        String ctrl = text(req, "ctrlInstructiontId");
+        if (ctrl == null) ctrl = text(req, "ctrlInstructionId");
+        String productId = text(req, "productId");
+        String contractId = text(req, "contractId");
+        String strategyId = text(req, "strategyId");
+        if (ctrl == null || productId == null || contractId == null || strategyId == null) {
+            return Response.status(400).entity(GbResponse.validationError(
+                    GbReturnCode.REQUIRED_EMPTY,
+                    "ctrlInstructiontId/productId/contractId/strategyId 为必填")).build();
+        }
+
+        var gr = gate.authorize(contractId, strategyId);
+        if (!gr.pass()) {
+            return Response.ok(GbResponse.data(gr.code(), gr.detail(), gr.toData(), null, null)).build();
+        }
+
+        String authCode = text(req, "authCode");
+        if (authCode == null || authCode.isBlank()) {
+            authCode = "AUTH-" + UUID.randomUUID().toString().replace("-", "");
+        }
+        long expiryMs = 0;
+        String ttlText = text(req, "ttlSeconds");
+        if (ttlText != null) {
+            try {
+                long ttl = Long.parseLong(ttlText);
+                expiryMs = ttl > 0 ? System.currentTimeMillis() + ttl * 1000 : 0;
+            } catch (NumberFormatException ignored) {
+                expiryMs = 0;
+            }
+        }
+        store.grant(ctrl, productId, authCode, expiryMs, contractId, strategyId);
+        String payload = text(req, "payload");
+        if (payload != null) store.payload(productId, payload);
+
+        Map<String, Object> out = new LinkedHashMap<>(gr.toData());
+        out.put("authCode", authCode);
+        out.put("ctrlInstructiontId", ctrl);
+        out.put("productId", productId);
+        out.put("expiryMs", expiryMs);
+        out.put("note", "授权由合约+策略模块校验后下发；/data 交付时仍会重跑四态决策");
+        return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "授权已下发", out, null, null)).build();
+    }
+
+    /** 遗留手工授权接口：保留但闸门会拒绝，避免误以为它还能用于交付。 */
     @POST
     @Path("/transferGrant")
     public Response grant(String body) {
@@ -245,14 +322,37 @@ public class TransferApiController {
         String payload = text(req, "payload");
         if (payload != null) store.payload(pid, payload);
         return Response.ok(Map.of("status", "10000", "message", "授权已登记",
-                "note", "本地演示授权；真实场景应由合约/策略模块下发控制指令")).build();
+                "note", "遗留演示授权：未绑定合约与策略，/data 将拒绝；请改用 /transferAuthorize")).build();
     }
 
+    // ── helpers ────────────────────────────────────────────────────────
     /** 授权码来源：Body 里的 authCode 字段，或 connectorProof 头。 */
     private String extractAuthCode(String body, String connectorProof) {
         JsonNode req = parse(body);
         String fromBody = req == null ? null : text(req, "authCode");
         return fromBody != null ? fromBody : connectorProof;
+    }
+
+    private static Response blocked(DeliveryGateService.GateResult g) {
+        Map<String, Object> d = new LinkedHashMap<>(g.toData());
+        d.put("reason", g.detail());
+        return Response.ok(GbResponse.data(g.code(), g.detail(), d, null, null)).build();
+    }
+
+    private static Map<String, String> headerMap(GbHeaders h) {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("issuerConnectorId", h.issuerConnectorId());
+        m.put("productId", h.productId());
+        return m;
+    }
+
+    private Map<String, Object> parseObject(String body) {
+        if (body == null || body.isBlank()) return Map.of();
+        try {
+            return mapper.readValue(body, new TypeReference<Map<String, Object>>() { });
+        } catch (Exception e) {
+            return Map.of();
+        }
     }
 
     private static Map<String, String> headers(String sequenceNum, String productId,

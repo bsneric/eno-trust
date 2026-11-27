@@ -16,6 +16,16 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class StrategyStore {
 
+    /**
+     * 进程内共享实例：策略下发接口与数据交付闸门必须看到同一份策略，
+     * 否则 /data 决策时查不到刚下发的策略，会误报"无匹配策略"。
+     */
+    private static final StrategyStore SHARED = new StrategyStore();
+
+    public static StrategyStore shared() {
+        return SHARED;
+    }
+
     private final Map<String, List<UsageStrategy>> strategies = new ConcurrentHashMap<>();
 
     private static String key(String contractId, String strategyId) {
