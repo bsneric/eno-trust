@@ -1,0 +1,69 @@
+### 国标可信身份凭证接口验收脚本
+### 使用：IDE HTTP Client 或 curl；Provider default web context 端口 19191
+
+@host = http://localhost:19191
+
+### ── 0. 健康 ─────────────────────────────────────────────
+GET {{host}}/api/health
+
+### ── 1. 演示：生成 A 连接器自签 SM2 凭证 ──────────────────
+### 返回 credentialPem，下一步要用
+POST {{host}}/api/identity/demo/credential
+Content-Type: application/json
+
+{ "identityId": "connector-A" }
+
+### ── 2. 演示：生成 B 连接器自签 SM2 凭证 ──────────────────
+POST {{host}}/api/identity/demo/credential
+Content-Type: application/json
+
+{ "identityId": "connector-B" }
+
+### ── 3. 查询凭证 ─────────────────────────────────────────
+GET {{host}}/api/identity/credential/connector-A
+
+### ── 4. 双向挑战（A 挑战 B）───────────────────────────────
+### 返回 sessionId + challengerNonce
+POST {{host}}/api/identity/challenge
+Content-Type: application/json
+
+{ "challengerId": "connector-A", "responderId": "connector-B" }
+
+### ── 5. 应答挑战（返回授权码）─────────────────────────────
+POST {{host}}/api/identity/challenge/respond
+Content-Type: application/json
+
+{ "sessionId": "REPLACE_WITH_SESSION_ID" }
+
+### ── 6. 重放应答（应拒绝，防重放）─────────────────────────
+POST {{host}}/api/identity/challenge/respond
+Content-Type: application/json
+
+{ "sessionId": "REPLACE_WITH_SESSION_ID" }
+
+### ── 7. 吊销凭证 ─────────────────────────────────────────
+POST {{host}}/api/identity/credential/connector-B/revoke
+Content-Type: application/json
+
+{ "reason": "凭证泄露，应急吊销" }
+
+### ── 8. 吊销后查询（状态应为已注销）───────────────────────
+GET {{host}}/api/identity/credential/connector-B
+
+### ── 9. 吊销后发起挑战（应失败）───────────────────────────
+POST {{host}}/api/identity/challenge
+Content-Type: application/json
+
+{ "challengerId": "connector-A", "responderId": "connector-B" }
+
+### ── 10. 真验签：用凭证公钥验签（需外部生成签名）───────────
+### 用 /api/identity/demo/credential 返回的凭证公钥对应私钥签名
+### 本接口给 cn-contract/cn-policy 复用，见 contractCreate 的 identityId 字段
+POST {{host}}/api/identity/verify-signature
+Content-Type: application/json
+
+{
+  "identityId": "connector-A",
+  "signedPayload": "hello dataspace",
+  "signature": "REPLACE_WITH_SM2_BASE64_SIGNATURE"
+}

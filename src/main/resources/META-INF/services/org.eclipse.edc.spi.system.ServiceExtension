@@ -12,3 +12,6 @@ com.enotrust.policy.PolicyFunctionsExtension
 com.enotrust.proxy.CustomProxyDataPlaneExtension
 com.enotrust.transfer.CustomFlowControllerExtension
 com.enotrust.gm.GmCryptoExtension
+com.enotrust.contract.ContractApiExtension
+com.enotrust.usagecontrol.UsageControlApiExtension
+com.enotrust.identity.IdentityApiExtension

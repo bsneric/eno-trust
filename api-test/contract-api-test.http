@@ -1,0 +1,213 @@
+### 国标数字合约 6 接口验收脚本（数字合约技术要求 附录 B）
+### 使用：IDE HTTP Client 或 curl；控制器挂在 default web context，Provider 端口 19191（/api）
+### 完整流程：模板 → 发起 → 协商 → 签署 → 备案 → 履行 → 解除
+### 变量（IDE HTTP Client 语法）
+
+@host = http://localhost:19191
+@issuer = eno-provider
+@issuerEntity = entity-provider-001
+@ts = 2026-11-27T10:00:00Z
+
+### 1. 合约模板接口 /contractTemplate（本地 mock）
+POST {{host}}/api/contractTemplate
+Content-Type: application/json
+
+{
+  "issuerId": "{{issuer}}",
+  "issuerEntityId": "{{issuerEntity}}"
+}
+
+### 2. 合约发起接口 /contractCreate —— 正常
+# 注意：signature 用真实 SM2 私钥对 canonicalJson 签名时才能过严格验签；
+# 默认结构校验模式任意非空 Base64 即可。下方签名是示例占位。
+POST {{host}}/api/contractCreate
+Content-Type: application/json
+
+{
+  "contractName": "测试合约-温湿度数据共享",
+  "contractAbstract": "Provider 向 Consumer 提供传感器读取权限，限 30 天",
+  "issueTime": "{{ts}}",
+  "activationTime": "2026-11-28T00:00:00Z",
+  "endTime": "2026-12-28T00:00:00Z",
+  "signMode": "01",
+  "issuerId": "{{issuer}}",
+  "issuerEntityId": "{{issuerEntity}}",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+> {%
+    client.test("创建成功", function() {
+        client.assert(response.body.creationFlag === "0", "creationFlag 应为 0");
+    });
+    client.global.set("contractId", response.body.contractId);
+%}
+
+### 2b. 合约发起接口 —— 签名为空（应拒绝，creationFlag=1）
+POST {{host}}/api/contractCreate
+Content-Type: application/json
+
+{
+  "contractName": "无效签名测试",
+  "contractAbstract": "签名为空应被拒",
+  "issueTime": "{{ts}}",
+  "activationTime": "{{ts}}",
+  "endTime": "2026-12-28T00:00:00Z",
+  "signMode": "01",
+  "issuerId": "{{issuer}}",
+  "issuerEntityId": "{{issuerEntity}}",
+  "signature": ""
+}
+
+### 2c. 合约发起接口 —— signMode 非法（应 400）
+POST {{host}}/api/contractCreate
+Content-Type: application/json
+
+{
+  "contractName": "非法签署模式测试",
+  "contractAbstract": "signMode 只能 01/02",
+  "issueTime": "{{ts}}",
+  "activationTime": "{{ts}}",
+  "endTime": "2026-12-28T00:00:00Z",
+  "signMode": "99",
+  "issuerId": "{{issuer}}",
+  "issuerEntityId": "{{issuerEntity}}",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+### 3. 合约协商接口 /contractNegotiate —— 更新策略（未签署）
+POST {{host}}/api/contractNegotiate
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "contractName": "测试合约-温湿度数据共享",
+  "dataProductInfo": {
+    "dataProductId": "urn:ndi:product:temp-humidity-001",
+    "dataProductName": "温湿度数据集",
+    "dataProductEntityID": "entity-provider-001"
+  },
+  "strategy": {
+    "strategyId": "strategy-001",
+    "strategyContent": "{\"action\":\"read\",\"constraint\":[{\"constraintName\":\"次数\",\"constraintOperator\":\"10\",\"constraintValue\":\"100\"}]}"
+  }
+}
+
+### 3b. 合约协商接口 —— 带签署列表（应转 SIGNED）
+POST {{host}}/api/contractNegotiate
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "signatureList": [
+    {
+      "EntityId": "entity-provider-001",
+      "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy",
+      "signatoryTime": "2026-11-27T11:00:00Z"
+    },
+    {
+      "EntityId": "entity-consumer-001",
+      "signature": "c2lnbmF0dXJlLWNvbnN1bWVy",
+      "signatoryTime": "2026-11-27T11:05:00Z"
+    }
+  ]
+}
+
+### 4. 合约备案接口 /contractRegistrate —— 生成 SM3 存证码
+# 拼写兼容：terminateType/erminateType、dataProductEntityID 均可
+POST {{host}}/api/contractRegistrate
+Content-Type: application/json
+
+{
+  "contractName": "测试合约-温湿度数据共享",
+  "contractId": "{{contractId}}",
+  "dataProductInfo": {
+    "dataProductId": "urn:ndi:product:temp-humidity-001",
+    "dataProductEntityID": "entity-provider-001"
+  },
+  "constraints": [
+    {
+      "constraintName": "次数",
+      "constraintOperator": "10",
+      "constraintValue": "100",
+      "ctrlInstructiontId": "instr-001"
+    }
+  ],
+  "signatoryEntities": [
+    {
+      "signatoryEntityId": "entity-provider-001",
+      "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+    }
+  ],
+  "signatoryTime": "2026-11-27T11:05:00Z",
+  "contractExpansionItem": "{\"version\":\"1.0\"}"
+}
+
+> {%
+    client.test("备案成功", function() {
+        client.assert(response.body.status === "0", "status 应为 0");
+    });
+    client.global.set("contractHash", response.body.contractHash);
+%}
+
+### 4b. 查验链上存证（仅 edc.blockchain.evidence.enabled=true 时有记录）
+GET {{host}}/api/evidence/{{contractHash}}
+
+### 5. 合约履行接口 /contractExecution —— 上报已执行策略
+POST {{host}}/api/contractExecution
+Content-Type: application/json
+
+{
+  "contractName": "测试合约-温湿度数据共享",
+  "contractId": "{{contractId}}",
+  "strategy": {
+    "strategyId": "strategy-001",
+    "strategyContent": "read"
+  },
+  "executedStrategy": {
+    "strategyId": "strategy-001",
+    "strategyContent": "read x3"
+  },
+  "reportTime": "2026-11-27T12:00:00Z"
+}
+
+### 6. 合约解除接口 /contractTerminate
+POST {{host}}/api/contractTerminate
+Content-Type: application/json
+
+{
+  "contractName": "测试合约-温湿度数据共享",
+  "contractId": "{{contractId}}",
+  "issueTime": "2026-11-27T13:00:00Z",
+  "erminateType": "02"
+}
+
+### 7. 查询合约状态（辅助接口，非国标 6 接口）
+GET {{host}}/api/contract/{{contractId}}
+
+### 8. 状态机非法迁移测试 —— 新合约直接解除前先备案（应拒绝）
+# 先发起一个新合约
+POST {{host}}/api/contractCreate
+Content-Type: application/json
+
+{
+  "contractName": "状态机测试",
+  "contractAbstract": "直接备案应被拒",
+  "issueTime": "{{ts}}",
+  "activationTime": "{{ts}}",
+  "endTime": "2026-12-28T00:00:00Z",
+  "signMode": "01",
+  "issuerId": "{{issuer}}",
+  "issuerEntityId": "{{issuerEntity}}",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+> {%
+    client.global.set("badContractId", response.body.contractId);
+%}
+
+POST {{host}}/api/contractRegistrate
+Content-Type: application/json
+
+{
+  "contractId": "{{badContractId}}"
+}

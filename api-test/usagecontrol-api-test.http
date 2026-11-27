@@ -1,0 +1,191 @@
+### 国标使用控制接口验收脚本
+### 使用：IDE HTTP Client 或 curl；Provider default web context 端口 19191
+### 前置：先用 contract-api-test.http 创建一个已签署合约，拿到 contractId
+
+@host = http://localhost:19191
+@contractId = REPLACE_WITH_CONTRACT_ID
+@strategyId = strategy-gb-001
+
+### ── 0. 健康 ─────────────────────────────────────────────
+GET {{host}}/api/health
+
+### ── 1. 策略下发（完整策略：时间/地域/主体/用途/义务）──────
+### 预期 status=0，parseResult=通过
+POST {{host}}/api/strategySend
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "strategyId": "{{strategyId}}",
+  "strategyVersion": "v1",
+  "transactionExecutionStrategy": {
+    "deliveryInfo": { "transferMode": "pull" },
+    "usageControlStrategy": {
+      "time": { "validTimeRange": { "start": "2026-01-01T00:00:00Z", "end": "2027-12-31T23:59:59Z" } },
+      "location": { "regionLimit": ["CN-Beijing"] },
+      "subject": { "allowedUsers": ["org-provider-001"] },
+      "behavior": {
+        "allowedPurposes": ["view", "process"],
+        "sendUsageLogs": true,
+        "notifyOnUse": true
+      }
+    }
+  },
+  "issuedAt": "2026-11-27T09:00:00Z",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+### ── 1b. 兼容别名 /strategyIssuance ───────────────────────
+POST {{host}}/api/strategyIssuance
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "strategyId": "strategy-gb-alias",
+  "strategyVersion": "v1",
+  "transactionExecutionStrategy": { "usageControlStrategy": { "behavior": { "allowedPurposes": ["view"] } } },
+  "issuedAt": "2026-11-27T09:00:00Z",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+### ── 2. 四态：允许（全满足，义务触发有条件允许）────────────
+### 因策略含 sendUsageLogs/notifyOnUse 义务，预期 conditional
+POST {{host}}/api/usageDecision
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "strategyId": "{{strategyId}}",
+  "context": {
+    "subjectId": "org-provider-001",
+    "connectorId": "connector-001",
+    "operation": "view",
+    "requestTime": "2026-11-27T10:00:00Z",
+    "region": "CN-Beijing"
+  }
+}
+
+### ── 3. 四态：拒绝（用途不在白名单）──────────────────────
+POST {{host}}/api/usageDecision
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "strategyId": "{{strategyId}}",
+  "context": {
+    "subjectId": "org-provider-001",
+    "operation": "download",
+    "requestTime": "2026-11-27T10:00:00Z",
+    "region": "CN-Beijing"
+  }
+}
+
+### ── 4. 四态：默认拒绝（无匹配策略）──────────────────────
+POST {{host}}/api/usageDecision
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "strategyId": "strategy-not-exist",
+  "context": { "operation": "view" }
+}
+
+### ── 5. 四态：有条件允许（环境要求 + 前置义务）────────────
+### 先下发带 environmentRequirement 的策略
+POST {{host}}/api/strategySend
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "strategyId": "strategy-env",
+  "strategyVersion": "v1",
+  "transactionExecutionStrategy": {
+    "usageControlStrategy": {
+      "location": { "environmentRequirement": ["sandbox", "TEE"] },
+      "behavior": { "sendUsageLogs": true }
+    }
+  },
+  "issuedAt": "2026-11-27T09:00:00Z",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+POST {{host}}/api/usageDecision
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "strategyId": "strategy-env",
+  "context": { "operation": "view" }
+}
+
+### ── 6. 冲突检测（存证执行歧义：用后销毁 + 允许持久化）──────
+### 预期 status=1，conflicts 非空，后续决策默认拒绝
+POST {{host}}/api/strategySend
+Content-Type: application/json
+
+{
+  "contractId": "{{contractId}}",
+  "strategyId": "strategy-conflict",
+  "strategyVersion": "v1",
+  "transactionExecutionStrategy": {
+    "usageControlStrategy": {
+      "object": { "autoDestroyAfterUse": true },
+      "storage": { "persistenceAllowed": true }
+    }
+  },
+  "issuedAt": "2026-11-27T09:00:00Z",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+### ── 7. 执行反馈（合法）──────────────────────────────────
+POST {{host}}/api/executionFeedback
+Content-Type: application/json
+
+{
+  "connectorId": "connector-001",
+  "contractId": "{{contractId}}",
+  "strategyId": "{{strategyId}}",
+  "result": "conditional",
+  "timestamp": "2026-11-27T10:05:00Z",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+### ── 8. 执行反馈（非法 result 应 400）─────────────────────
+POST {{host}}/api/executionFeedback
+Content-Type: application/json
+
+{
+  "connectorId": "connector-001",
+  "contractId": "{{contractId}}",
+  "strategyId": "{{strategyId}}",
+  "result": "maybe",
+  "timestamp": "2026-11-27T10:05:00Z",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+### ── 9. 履约证明 ─────────────────────────────────────────
+POST {{host}}/api/fulfillmentProof
+Content-Type: application/json
+
+{
+  "proofId": "proof-001",
+  "contractId": "{{contractId}}",
+  "strategyId": "{{strategyId}}",
+  "logHash": "e68dcad2a1b3c4f5",
+  "timestamp": "2026-11-27T11:00:00Z",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+### ── 10. 异常中止（停用策略 + 联动合约 TERMINATED）──────────
+### 之后再用 strategy-gb-001 校验，应因合约终止返回"拒绝"
+POST {{host}}/api/abnormalTermination
+Content-Type: application/json
+
+{
+  "terminationId": "term-001",
+  "contractId": "{{contractId}}",
+  "strategyId": "{{strategyId}}",
+  "reason": "检测到安全事件",
+  "triggeredBy": "provider",
+  "timestamp": "2026-11-27T11:30:00Z"
+}
