@@ -1,0 +1,696 @@
+openapi: 3.0.3
+info:
+  title: 可信数据空间接入连接器国标接口（eno-trust 适配层）
+  version: 0.7.0
+  description: |
+    依据 NDI—TR—2025—05《数据基础设施 接入连接器技术要求》试行 V1.0 附录 A/B/C 与
+    GB/T《数据基础设施 连接器技术要求》征求意见稿 第 6–8 章实现。
+
+    **本文件是符合性检查工具的第一类输入契约**。字段名严格遵循标准原文拼写：
+    - 控制指令编号：`ctrlInstructiontId`（标准原文多一个 t），同时接受修正拼写 `ctrlInstructionId`
+    - 数据产品描述：`dscription`（标准原文拼写），同时接受修正拼写 `description`
+
+    **诚实边界**：
+    - `servers` 只声明实际可用的 http 端点。TLS 尚未启用，故不含 https——IO-05 应判不通过，
+      不得因本文件存在而误判通过。
+    - 数据正文为进程内演示数据源，未接 EDC DataPlane/DPS，响应 note 字段已标注。
+    - 身份凭证为本地自签或挑战应答签发，未接真实重要功能设施。
+  contact:
+    name: eno-trust 国标适配层
+  license:
+    name: Apache-2.0
+servers:
+  - url: http://localhost:19191/api
+    description: 默认 web context（Provider 本地）。**TLS 未启用**——IO-05/SEC-09 判不通过
+
+tags:
+  - name: catalog
+    description: 数据产品目录查询（7.2 / 附录 A）
+  - name: transfer
+    description: 数据交付（7.3 / 附录 B）
+  - name: contract
+    description: 数字合约（TC609-6-2025-14 附录 B）
+  - name: usagecontrol
+    description: 数据使用控制（TC609-6-2025-14 第 7 章）
+  - name: identity
+    description: 可信身份凭证与双向认证（身份国标 7.2 / 附录 B）
+  - name: auth
+    description: 统一认证（本地演示，非国标接口）
+
+components:
+  parameters:
+    # ── 五项必填请求头（附录 B.1 表 B.1）──────────────────────────────
+    SequenceNum:
+      name: sequenceNum
+      in: header
+      required: true
+      description: 请求序列号，长度 32（附录 B.1 必填）
+      schema: { type: string, maxLength: 32, pattern: '^[A-Za-z0-9]+$' }
+      example: 5f3a9c1e7b2d4806a1c3e5f7902b8d64
+    ProductIdHeader:
+      name: productId
+      in: header
+      required: true
+      description: 数据产品标识，长度 65（附录 B.1 必填）
+      schema: { type: string, maxLength: 65 }
+      example: PRODUCT-DEMO-0001
+    CtrlInstructiontId:
+      name: ctrlInstructiontId
+      in: header
+      required: true
+      description: |
+        控制指令编号，长度 32（附录 B.1 必填）。标准原文拼写为 ctrlInstructiontId（多一个 t）；
+        服务端同时接受修正拼写 ctrlInstructionId。
+      schema: { type: string, maxLength: 32 }
+      example: CTRL2026112700000000000000000001
+    TargetConnectorId:
+      name: targetConnectorId
+      in: header
+      required: true
+      description: 目标连接器编码，长度 32（附录 B.1 必填）
+      schema: { type: string, maxLength: 32 }
+      example: provider-connector-001
+    IssuerConnectorId:
+      name: issuerConnectorId
+      in: header
+      required: true
+      description: 发起方连接器编码，长度 32（附录 B.1 必填）
+      schema: { type: string, maxLength: 32 }
+      example: consumer-connector-002
+    # ── 可选请求头（附录 B.1）────────────────────────────────────────
+    ConnectorProof:
+      name: connectorProof
+      in: header
+      required: false
+      description: |
+        连接器凭证（附录 B.1 可选，长度 128）。本实现把它作为统一认证的依据：
+        须为挑战应答签发的授权码或合约策略下发的授权码；未提供返回 12009。
+      schema: { type: string, maxLength: 128 }
+    BodyHash:
+      name: bodyHash
+      in: header
+      required: false
+      description: 请求体 SM3 摘要，64 位十六进制（附录 B.1 可选；标准未指定算法，本实现选国密 SM3）
+      schema: { type: string, maxLength: 64, pattern: '^[0-9a-fA-F]{64}$' }
+    XForwardedFor:
+      name: X-Forwarded-For
+      in: header
+      required: false
+      description: 代理链路地址（附录 B.1 可选）
+      schema: { type: string }
+    SourceConnectorId:
+      name: sourceConnectorId
+      in: header
+      required: true
+      description: 批量流的发起方连接器编码（附录 B.3/B.5；与 issuerConnectorId 同槽位）
+      schema: { type: string, maxLength: 32 }
+
+  schemas:
+    # ── 通用响应（附录 A.2 / B.2；附录 E 示例字段名为 status/msg）──────
+    GbResponse:
+      type: object
+      description: |
+        统一响应。标准正文附录 A.2/B.2 写 code/message，附录 E 示例写 status/msg，
+        这是标准文本自相矛盾——本实现同时输出两组键（值相同）。
+      required: [code, message, status, msg]
+      properties:
+        code:
+          type: string
+          description: 五位返回码（附录 C）：10000 成功 / 11*** 参数 / 12*** 系统 / 13*** 业务
+          enum: ['10000', '11001', '11003', '11004', '11005',
+                 '12001', '12002', '12003', '12005', '12006', '12007', '12008', '12009', '12010',
+                 '13000']
+        message: { type: string, description: 返回码描述 }
+        status: { type: string, description: '同 code（兼容附录 E 写法）' }
+        msg: { type: string, description: '同 message（兼容附录 E 写法）' }
+        data: { type: object, description: 业务数据 }
+        header: { type: object, description: '原始响应头（附录 B.2）' }
+        body: { description: '原始响应报文（附录 B.2）' }
+
+    CatalogSearchRequest:
+      type: object
+      properties:
+        keywords:
+          type: string
+          description: 检索关键字，空格分隔多词（AND 匹配）。可选，缺省返回全部
+        order:
+          type: string
+          enum: [dsc, asc]
+          default: dsc
+          description: 排序方向（附录 A.1）
+        offset: { type: string, description: 分页偏移，默认 0 }
+        limit: { type: string, description: 每页条数，最大 1000，默认 10 }
+
+    CatalogEntry:
+      type: object
+      required: [productId, productName, dscription]
+      properties:
+        productId: { type: string, maxLength: 65, description: 数据产品标识 }
+        productName: { type: string, description: 数据产品名称 }
+        dscription:
+          type: string
+          description: '数据产品简介（附录 A.2 原文拼写为 dscription；同时接受 description）'
+        connectorId: { type: string, description: 所属连接器编码 }
+
+    CatalogDetailRequest:
+      type: object
+      required: [productId]
+      properties:
+        productId: { type: string, maxLength: 65 }
+        productName: { type: string, description: 可选，用于名称校验 }
+
+    DataRequest:
+      type: object
+      description: API 数据接口请求体。authCode 可由 body 或 connectorProof 头提供
+      properties:
+        authCode: { type: string, description: 授权码（可选，优先于 connectorProof 头） }
+        subjectId: { type: string, description: 使用主体，用于使用控制决策 }
+        operation: { type: string, description: '操作类型：view/download/compute，用于策略校验' }
+        region: { type: string, description: 地理位置，用于地域限制策略 }
+        query: { type: string, description: 业务查询条件 }
+
+    TransferNegotiateRequest:
+      type: object
+      required: [transferMode, issuedTime]
+      properties:
+        issuedTime:
+          type: string
+          description: 发起时间（附录 B.7；标准原文类型写 "Sting" 为笔误，未给格式）
+        transferMode:
+          type: string
+          enum: [push, pull]
+          description: 传输模式（附录 B.7）
+        receiveAddr:
+          type: object
+          description: 接收地址（附录 B.7）
+          properties:
+            transferprotocolType: { type: string, example: HTTPS }
+            transferreceiveaddrUrl: { type: string, example: 'https://consumer.example.com/api/batchPush' }
+
+  securitySchemes:
+    ConnectorProof:
+      type: apiKey
+      in: header
+      name: connectorProof
+      description: 连接器凭证。挑战应答签发的授权码为 2 级；合约策略下发的授权码为 1 级
+
+security:
+  - ConnectorProof: []
+
+paths:
+  # ══ 目录（7.2 / 附录 A）═════════════════════════════════════════
+  /catalogSearch:
+    post:
+      tags: [catalog]
+      summary: 目录检索（附录 A.1/A.2）
+      operationId: catalogSearch
+      parameters:
+        - $ref: '#/components/parameters/SequenceNum'
+        - $ref: '#/components/parameters/ProductIdHeader'
+        - $ref: '#/components/parameters/CtrlInstructiontId'
+        - $ref: '#/components/parameters/TargetConnectorId'
+        - $ref: '#/components/parameters/IssuerConnectorId'
+        - $ref: '#/components/parameters/ConnectorProof'
+        - $ref: '#/components/parameters/BodyHash'
+        - $ref: '#/components/parameters/XForwardedFor'
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema: { $ref: '#/components/schemas/CatalogSearchRequest' }
+      responses:
+        '200':
+          description: 检索结果
+          content:
+            application/json; charset=UTF-8:
+              schema: { $ref: '#/components/schemas/GbResponse' }
+        '400': { description: 参数错误（11***） }
+        '401': { description: 未认证（12009/12001/12002） }
+
+  /catalogDetail:
+    post:
+      tags: [catalog]
+      summary: 目录详情（附录 A.3/A.4）
+      operationId: catalogDetail
+      parameters:
+        - $ref: '#/components/parameters/SequenceNum'
+        - $ref: '#/components/parameters/ProductIdHeader'
+        - $ref: '#/components/parameters/CtrlInstructiontId'
+        - $ref: '#/components/parameters/TargetConnectorId'
+        - $ref: '#/components/parameters/IssuerConnectorId'
+        - $ref: '#/components/parameters/ConnectorProof'
+        - $ref: '#/components/parameters/BodyHash'
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema: { $ref: '#/components/schemas/CatalogDetailRequest' }
+      responses:
+        '200':
+          description: 产品详情
+          content:
+            application/json; charset=UTF-8:
+              schema: { $ref: '#/components/schemas/GbResponse' }
+        '400': { description: 参数错误 }
+        '401': { description: 未认证 }
+
+  # ══ 数据交付（7.3 / 附录 B）═════════════════════════════════════
+  /data:
+    post:
+      tags: [transfer]
+      summary: API 数据接口（附录 B.1/B.2）
+      operationId: dataApi
+      parameters:
+        - $ref: '#/components/parameters/SequenceNum'
+        - $ref: '#/components/parameters/ProductIdHeader'
+        - $ref: '#/components/parameters/CtrlInstructiontId'
+        - $ref: '#/components/parameters/TargetConnectorId'
+        - $ref: '#/components/parameters/IssuerConnectorId'
+        - $ref: '#/components/parameters/ConnectorProof'
+        - $ref: '#/components/parameters/BodyHash'
+        - $ref: '#/components/parameters/XForwardedFor'
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema: { $ref: '#/components/schemas/DataRequest' }
+      responses:
+        '200':
+          description: 数据交付结果（含合约与策略闸门溯源字段）
+          content:
+            application/json; charset=UTF-8:
+              schema: { $ref: '#/components/schemas/GbResponse' }
+        '400': { description: 参数错误 }
+        '401': { description: 未认证 }
+
+  /batchPush:
+    post:
+      tags: [transfer]
+      summary: 批量数据流—推（附录 B.3/B.4）
+      operationId: batchPush
+      parameters:
+        - $ref: '#/components/parameters/SequenceNum'
+        - $ref: '#/components/parameters/ProductIdHeader'
+        - $ref: '#/components/parameters/CtrlInstructiontId'
+        - $ref: '#/components/parameters/TargetConnectorId'
+        - $ref: '#/components/parameters/SourceConnectorId'
+        - $ref: '#/components/parameters/ConnectorProof'
+        - $ref: '#/components/parameters/BodyHash'
+        - name: traceId
+          in: header
+          required: false
+          description: 链路追踪标识（附录 B.3）
+          schema: { type: string }
+        - name: streamId
+          in: header
+          required: false
+          description: 数据流标识（附录 B.3）
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200': { description: 接收结果 }
+        '400': { description: 参数错误 }
+        '401': { description: 未认证 }
+
+  /batchPull:
+    post:
+      tags: [transfer]
+      summary: 批量数据流—拉（附录 B.5/B.6）
+      operationId: batchPull
+      parameters:
+        - $ref: '#/components/parameters/SequenceNum'
+        - $ref: '#/components/parameters/ProductIdHeader'
+        - $ref: '#/components/parameters/CtrlInstructiontId'
+        - $ref: '#/components/parameters/TargetConnectorId'
+        - $ref: '#/components/parameters/SourceConnectorId'
+        - $ref: '#/components/parameters/ConnectorProof'
+        - $ref: '#/components/parameters/BodyHash'
+        - name: techProviderCode
+          in: header
+          required: false
+          description: 技术提供方编码（附录 B.5）
+          schema: { type: string }
+        - name: shardingInfo
+          in: header
+          required: false
+          description: 分片信息（附录 B.5）
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json; charset=UTF-8:
+            schema: { type: object }
+      responses:
+        '200': { description: 数据流（B.6 无额外响应参数） }
+        '400': { description: 参数错误 }
+        '401': { description: 未认证 }
+
+  /transferNegotiate:
+    post:
+      tags: [transfer]
+      summary: 数据传输协商（附录 B.7/B.8）
+      operationId: transferNegotiate
+      parameters:
+        - $ref: '#/components/parameters/SequenceNum'
+        - $ref: '#/components/parameters/ProductIdHeader'
+        - $ref: '#/components/parameters/CtrlInstructiontId'
+        - $ref: '#/components/parameters/TargetConnectorId'
+        - $ref: '#/components/parameters/IssuerConnectorId'
+        - $ref: '#/components/parameters/ConnectorProof'
+        - $ref: '#/components/parameters/BodyHash'
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema: { $ref: '#/components/schemas/TransferNegotiateRequest' }
+      responses:
+        '200': { description: 协商结果（含 dataacquiAddr） }
+        '400': { description: 参数错误 }
+        '401': { description: 未认证 }
+
+  # ══ 数字合约（附录 B）════════════════════════════════════════════
+  /contractCreate:
+    post:
+      tags: [contract]
+      summary: 合约发起（附录 B）
+      operationId: contractCreate
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [contractName, issueTime, issuerId]
+              properties:
+                contractName: { type: string }
+                contractAbstract: { type: string }
+                issueTime: { type: string }
+                activationTime: { type: string }
+                endTime: { type: string }
+                signMode: { type: string, description: '签名模式，01 单签 / 02 双签' }
+                issuerId: { type: string }
+                issuerEntityId: { type: string }
+                signature: { type: string, description: Base64 SM2 签名 }
+      responses:
+        '200': { description: 合约标识 }
+
+  /contractNegotiate:
+    post:
+      tags: [contract]
+      summary: 合约协商签署
+      operationId: contractNegotiate
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [contractId, signatureList]
+              properties:
+                contractId: { type: string }
+                signatureList:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      EntityId: { type: string }
+                      signature: { type: string }
+                      signatoryTime: { type: string }
+      responses:
+        '200': { description: 协商结果 }
+
+  /contractRegistrate:
+    post:
+      tags: [contract]
+      summary: 合约备案
+      operationId: contractRegistrate
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema: { type: object, properties: { contractId: { type: string } } }
+      responses:
+        '200': { description: 备案结果 }
+
+  /contractExecution:
+    post:
+      tags: [contract]
+      summary: 合约履行
+      operationId: contractExecution
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema: { type: object, properties: { contractId: { type: string } } }
+      responses:
+        '200': { description: 履行结果 }
+
+  /contractTerminate:
+    post:
+      tags: [contract]
+      summary: 合约解除
+      operationId: contractTerminate
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema: { type: object, properties: { contractId: { type: string }, reason: { type: string } } }
+      responses:
+        '200': { description: 解除结果 }
+
+  /contractTemplate:
+    post:
+      tags: [contract]
+      summary: 合约模板获取
+      operationId: contractTemplate
+      responses:
+        '200': { description: 合约模板 }
+
+  /contract/{contractId}:
+    get:
+      tags: [contract]
+      summary: 合约查询
+      operationId: getContract
+      parameters:
+        - name: contractId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: 合约详情 }
+
+  # ══ 使用控制（第 7 章）═══════════════════════════════════════════
+  /strategySend:
+    post:
+      tags: [usagecontrol]
+      summary: 使用控制策略下发
+      operationId: strategySend
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [contractId, strategyId]
+              properties:
+                contractId: { type: string }
+                strategyId: { type: string }
+                strategyVersion: { type: string }
+                transactionExecutionStrategy: { type: object, description: 策略主体（time/location/subject/behavior） }
+                issuedAt: { type: string }
+                signature: { type: string }
+      responses:
+        '200': { description: 下发结果 }
+
+  /strategyIssuance:
+    post:
+      tags: [usagecontrol]
+      summary: 策略签发（/strategySend 别名）
+      operationId: strategyIssuance
+      responses:
+        '200': { description: 同 /strategySend }
+
+  /executionFeedback:
+    post:
+      tags: [usagecontrol]
+      summary: 策略执行反馈
+      operationId: executionFeedback
+      responses:
+        '200': { description: 反馈结果 }
+
+  /fulfillmentProof:
+    post:
+      tags: [usagecontrol]
+      summary: 履约证明
+      operationId: fulfillmentProof
+      responses:
+        '200': { description: 证明结果 }
+
+  /abnormalTermination:
+    post:
+      tags: [usagecontrol]
+      summary: 异常中止
+      operationId: abnormalTermination
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [contractId, strategyId, reason]
+              properties:
+                terminationId: { type: string }
+                contractId: { type: string }
+                strategyId: { type: string }
+                reason: { type: string }
+                triggeredBy: { type: string }
+                timestamp: { type: string }
+      responses:
+        '200': { description: 中止结果 }
+
+  /usageDecision:
+    post:
+      tags: [usagecontrol]
+      summary: 使用决策（四态：允许/有条件允许/拒绝/待举证）
+      operationId: usageDecision
+      responses:
+        '200': { description: 决策结果 }
+
+  # ══ 身份（身份国标 7.2 / 附录 B）════════════════════════════════
+  /identity/credential/import:
+    post:
+      tags: [identity]
+      summary: 导入外部可信身份凭证（X.509）
+      operationId: importCredential
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [credentialPem]
+              properties:
+                credentialPem: { type: string, description: X.509 PEM }
+                identityId: { type: string }
+      responses:
+        '200': { description: 导入结果（含 fingerprint/issuer/subject） }
+
+  /identity/root/import:
+    post:
+      tags: [identity]
+      summary: 导入根凭证（信任锚）
+      operationId: importRoot
+      responses:
+        '200': { description: 导入结果 }
+
+  /identity/credential/{identityId}:
+    get:
+      tags: [identity]
+      summary: 查询凭证
+      operationId: getCredential
+      parameters:
+        - name: identityId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: 凭证信息（X.509 解析结果） }
+        '404': { description: 凭证不存在 }
+
+  /identity/credential/{identityId}/revoke:
+    post:
+      tags: [identity]
+      summary: 吊销凭证（7.2.2）
+      operationId: revokeCredential
+      parameters:
+        - name: identityId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: 吊销结果 }
+
+  /identity/challenge:
+    post:
+      tags: [identity]
+      summary: 发起双向挑战（7.2.3.2 b~f）
+      operationId: challenge
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [challengerId, responderId]
+              properties:
+                challengerId: { type: string, description: 挑战方 A 身份标识码 }
+                responderId: { type: string, description: 被挑战方 B 身份标识码 }
+      responses:
+        '200': { description: 挑战会话（含 challengerNonce、sessionId） }
+
+  /identity/challenge/respond:
+    post:
+      tags: [identity]
+      summary: 应答挑战并返回授权码（7.2.3.2 g~k）
+      operationId: challengeRespond
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId: { type: string }
+      responses:
+        '200': { description: 授权码（2 级凭证，可用于业务接口 connectorProof） }
+
+  /identity/verify-signature:
+    post:
+      tags: [identity]
+      summary: 用凭证公钥验签
+      operationId: verifySignature
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [identityId, signedPayload, signature]
+              properties:
+                identityId: { type: string }
+                signedPayload: { type: string }
+                signature: { type: string, description: Base64 SM3withSM2 签名 }
+      responses:
+        '200': { description: '验签结果（structurallyValid / cryptoVerified）' }
+
+  # ══ 认证（非国标，本地演示）═══════════════════════════════════════
+  /auth/demoIssue:
+    post:
+      tags: [auth]
+      summary: 签发本地演示凭证（非国标，仅自检联调）
+      operationId: authDemoIssue
+      description: 签发 1 级 LOCAL_DEMO 凭证。检查工具不得据此判定真实身份认证通过
+      requestBody:
+        required: false
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              properties:
+                identityId: { type: string }
+                ttlSeconds: { type: string }
+      responses:
+        '200': { description: 演示凭证 }
+
+  /auth/status:
+    post:
+      tags: [auth]
+      summary: 认证服务状态（非国标）
+      operationId: authStatus
+      responses:
+        '200': { description: '当前最低认证等级与凭证数量' }

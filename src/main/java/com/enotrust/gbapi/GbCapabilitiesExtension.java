@@ -1,0 +1,231 @@
+package com.enotrust.gbapi;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import org.eclipse.edc.runtime.metamodel.annotation.Inject;
+import org.eclipse.edc.spi.system.ServiceExtension;
+import org.eclipse.edc.spi.system.ServiceExtensionContext;
+import org.eclipse.edc.web.spi.WebService;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * 连接器能力配置暴露（符合性检查工具的第二类输入契约）。
+ *
+ * <p>检查工具需要读配置判断 SC-03/07/08/09、SEC-02/04/10、IAM-01 等 A 类条款。
+ * 这些配置原先分散在 properties 里、且部分根本没有，工具无法判定。
+ * 本扩展把它们读进来，统一暴露在 {@code /api/gb/capabilities}。</p>
+ *
+ * <p><b>诚实原则（关键）</b>：每项带 {@code status} 字段，只有代码真实接线的才标
+ * {@code IMPLEMENTED}；只是配了个值、代码没用上的标 {@code CONFIG_ONLY}。
+ * 检查工具对 CONFIG_ONLY 只能判"部分"，不得判通过——否则配置本身就成了造假工具。</p>
+ *
+ * <p>当前实现状态：</p>
+ * <ul>
+ *   <li>IMPLEMENTED：认证等级（GbAuthService 真实使用）、网络接入类型（配置项存在即满足 6.2.2 的"具备配置项"要求）</li>
+ *   <li>CONFIG_ONLY：日志留存天数、上报地址/周期、ACL、MFA、报文签名——配置在，但代码没有对应执行逻辑</li>
+ * </ul>
+ */
+public class GbCapabilitiesExtension implements ServiceExtension {
+
+    @Inject
+    private WebService webService;
+
+    @Override
+    public String name() {
+        return "GB/T Connector Capabilities";
+    }
+
+    @Override
+    public void initialize(ServiceExtensionContext context) {
+        CapabilitiesProvider provider = new CapabilitiesProvider(context);
+        webService.registerResource(new CapabilitiesController(provider));
+        context.getMonitor().info("GbCapabilitiesExtension: 能力配置已暴露于 /api/gb/capabilities；"
+                + "网络接入类型=" + context.getSetting("gb.connector.network.joinType", "未配置")
+                + "；日志留存=" + context.getSetting("gb.log.retention.days", "未配置") + " 天");
+    }
+
+    /** 从配置读取能力，并标注每项的真实实现状态。 */
+    static final class CapabilitiesProvider {
+
+        static final String IMPLEMENTED = "IMPLEMENTED";
+        static final String CONFIG_ONLY = "CONFIG_ONLY";
+
+        private final ServiceExtensionContext context;
+
+        CapabilitiesProvider(ServiceExtensionContext context) {
+            this.context = context;
+        }
+
+        Map<String, Object> snapshot() {
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("connector", connectorIdentity());
+            root.put("network", network());
+            root.put("logging", logging());
+            root.put("statusReport", statusReport());
+            root.put("security", security());
+            root.put("authentication", authentication());
+            root.put("note", "status=IMPLEMENTED 表示代码真实接线；CONFIG_ONLY 表示仅配置声明、"
+                    + "检查工具应判部分而非通过。本文件不用于宣称合规。");
+            return root;
+        }
+
+        /** IAM-01 连接器身份基础信息 12 项。 */
+        private Map<String, Object> connectorIdentity() {
+            Map<String, Object> c = new LinkedHashMap<>();
+            c.put("name", setting("gb.connector.name"));
+            c.put("address", setting("gb.connector.address"));
+            c.put("networkType", setting("gb.connector.networkType"));
+            c.put("subjectName", setting("gb.connector.subject.name"));
+            c.put("subjectId", setting("gb.connector.subject.id"));
+            c.put("vendorName", setting("gb.connector.vendor.name"));
+            c.put("vendorUscc", setting("gb.connector.vendor.uscc"));
+            c.put("sn", setting("gb.connector.sn"));
+            c.put("version", setting("gb.connector.version"));
+            c.put("type", setting("gb.connector.type"));
+            c.put("deviceId", setting("gb.connector.deviceId"));
+            c.put("csr", setting("gb.connector.csr"));
+            c.put("status", IMPLEMENTED);
+            c.put("completeness", countPresent(c, 12));
+            return c;
+        }
+
+        /** SC-03 多类型网络接入。配置项存在即满足"具备配置项"；实际专线链路未验证。 */
+        private Map<String, Object> network() {
+            Map<String, Object> n = new LinkedHashMap<>();
+            String joinType = setting("gb.connector.network.joinType");
+            n.put("joinType", joinType);
+            n.put("joinTypeLabel", joinTypeLabel(joinType));
+            n.put("dedicatedLineEnabled", setting("gb.connector.network.dedicatedLine.enabled"));
+            n.put("dedicatedLineEndpoint", setting("gb.connector.network.dedicatedLine.endpoint"));
+            n.put("status", IMPLEMENTED);
+            n.put("boundary", "配置项齐全；专线/高速数据网的实际链路连通性未验证（需运营商环境，待举证）");
+            return n;
+        }
+
+        /** SC-07/SC-08/IAM-09 日志。三类分类已配置；留存与只读归档未接线。 */
+        private Map<String, Object> logging() {
+            Map<String, Object> l = new LinkedHashMap<>();
+            String cats = setting("gb.log.categories");
+            l.put("categories", cats);
+            l.put("categoryCount", cats == null || cats.isBlank() ? 0 : cats.split(",").length);
+            l.put("retentionDays", setting("gb.log.retention.days"));
+            l.put("appendOnlyEnabled", setting("gb.log.appendOnly.enabled"));
+            l.put("status", CONFIG_ONLY);
+            l.put("boundary", "日志分类与留存天数为配置声明；工程无日志落地与定期清理实现，"
+                    + "留存 180 天无法从代码取证。审计日志不可篡改（IAM-13）亦未实现");
+            return l;
+        }
+
+        /** SC-09 运行状态上报。地址与周期可配；上报任务未实现。 */
+        private Map<String, Object> statusReport() {
+            Map<String, Object> s = new LinkedHashMap<>();
+            s.put("enabled", setting("gb.status.report.enabled"));
+            s.put("target", setting("gb.status.report.target"));
+            s.put("intervalSeconds", setting("gb.status.report.interval.seconds"));
+            s.put("status", CONFIG_ONLY);
+            s.put("boundary", "上报地址与周期可配，但无定时上报任务实现，6.2.6 的'可定时上报'未落地");
+            return s;
+        }
+
+        /** SEC-02/04/10 安全能力。 */
+        private Map<String, Object> security() {
+            Map<String, Object> s = new LinkedHashMap<>();
+            s.put("roleSeparationEnabled", setting("gb.security.roleSeparation.enabled"));
+            s.put("aclEnabled", setting("gb.acl.enabled"));
+            s.put("aclWhitelist", setting("gb.acl.whitelist"));
+            s.put("mfaEnabled", setting("gb.security.mfa.enabled"));
+            s.put("messageSignatureEnabled", setting("gb.security.messageSignature.enabled"));
+            s.put("dataEncryptionEnabled", setting("gb.security.dataEncryption.enabled"));
+            s.put("status", CONFIG_ONLY);
+            s.put("boundary", "均为配置开关，工程无对应执行逻辑；MFA 与报文签名为标准'可选'条款");
+            return s;
+        }
+
+        /** IAM-12 认证等级：这一项是真接线的。 */
+        private Map<String, Object> authentication() {
+            Map<String, Object> a = new LinkedHashMap<>();
+            a.put("level", GbAuthService.shared().minLevel());
+            a.put("levelLabel", levelLabel(GbAuthService.shared().minLevel()));
+            a.put("ticketCount", GbAuthService.shared().size());
+            a.put("status", IMPLEMENTED);
+            a.put("boundary", "认证等级由 GbAuthService 真实执行，越级请求被 12009 拒绝（已实测）");
+            return a;
+        }
+
+        private String setting(String key) {
+            return context.getSetting(key, "");
+        }
+
+        private static int countPresent(Map<String, Object> m, int expected) {
+            int n = 0;
+            for (Map.Entry<String, Object> e : m.entrySet()) {
+                if ("status".equals(e.getKey()) || "completeness".equals(e.getKey())) continue;
+                Object v = e.getValue();
+                if (v != null && !v.toString().isBlank()) n++;
+            }
+            return n;
+        }
+
+        private static String joinTypeLabel(String t) {
+            if (t == null) return "未配置";
+            return switch (t) {
+                case "1" -> "互联网接入";
+                case "2" -> "专线接入";
+                case "3" -> "高速数据网接入";
+                case "4" -> "业务节点接入";
+                case "5" -> "重要功能设施接入";
+                default -> "非法取值（应为 1–5）";
+            };
+        }
+
+        private static String levelLabel(int level) {
+            return switch (level) {
+                case 0 -> "0 级：关闭认证（仅演示，不合规）";
+                case 1 -> "1 级：凭证有效";
+                case 2 -> "2 级：凭证 + 双向挑战应答强认证";
+                default -> "非法等级";
+            };
+        }
+    }
+
+    /** 能力配置查询接口（非国标接口，供检查工具取证）。 */
+    @Path("/")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public static class CapabilitiesController {
+
+        private final ObjectMapper mapper = new ObjectMapper()
+                .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        private final CapabilitiesProvider provider;
+
+        CapabilitiesController(CapabilitiesProvider provider) {
+            this.provider = provider;
+        }
+
+        @GET
+        @Path("/gb/capabilities")
+        public Response capabilities() {
+            return Response.ok(provider.snapshot()).build();
+        }
+
+        /** 供工具快速判断是否为本适配层（避免把 EDC 原生接口误当国标接口）。 */
+        @GET
+        @Path("/gb/profile")
+        public Response profile() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("implementation", "eno-trust GB/T adapter");
+            m.put("openapi", "/openapi/gb-connector-openapi.yaml");
+            m.put("standard", "NDI—TR—2025—05 V1.0 / GB/T 连接器技术要求（征求意见稿）");
+            m.put("capabilities", "/api/gb/capabilities");
+            return Response.ok(m).build();
+        }
+    }
+}
