@@ -88,6 +88,7 @@ public final class GbIdentityService {
         Map<String, Object> data = r.toData();
         data.put("registrySize", registry.size());
         data.put("note", "注册入本地注册表；同步至底座注册中心待举证（需真实重要功能设施）");
+        auditIdentity("IDENTITY_REGISTER", connectorId, "SUCCESS", data);
         return Result.ok(data);
     }
 
@@ -111,6 +112,7 @@ public final class GbIdentityService {
         r.touch(name, endpoint, reqRegionCode, capabilities);
         Map<String, Object> data = r.toData();
         data.put("note", "更新已生效；底座侧注册中心同步待举证");
+        auditIdentity("IDENTITY_UPDATE", connectorId, "SUCCESS", data);
         return Result.ok(data);
     }
 
@@ -138,7 +140,21 @@ public final class GbIdentityService {
         data.put("note", revoked
                 ? "注册记录置 CLOSED，本地凭证已吊销，其授权码全部失效；失效身份库同步待举证"
                 : "注册记录置 CLOSED，授权码已失效；该身份在本连接器无本地凭证，未发生凭证吊销");
+        auditIdentity("IDENTITY_CLOSE", connectorId, "SUCCESS", data);
         return Result.ok(data);
+    }
+
+    /** 身份变更入操作日志（IAM-09 d：身份变更/凭证签发吊销）。 */
+    private void auditIdentity(String event, String connectorId, String result,
+                               Map<String, Object> detail) {
+        if (!com.enotrust.gbaudit.GbAuditLog.shared().enabled()) {
+            return;
+        }
+        Map<String, Object> d = detail == null ? new LinkedHashMap<>() : new LinkedHashMap<>(detail);
+        d.put("connectorId", connectorId);
+        com.enotrust.gbaudit.GbAuditLog.shared().record(
+                com.enotrust.gbaudit.AuditCategory.OPERATION, event,
+                com.enotrust.gbaudit.AuditContext.of(connectorId), result, d);
     }
 
     // ── GetIdentityProviderList ───────────────────────────────────────

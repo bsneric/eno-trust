@@ -70,6 +70,10 @@ public class IdentityApiController {
             demoKeys.put(identityId, keyPair);
             // 自签凭证即根凭证（本地演示信任锚）
             credentialService.importRoot(credential.pem(), identityId);
+            auditCredential("CREDENTIAL_ISSUE", identityId, "SUCCESS",
+                    Map.of("source", credential.source().label(),
+                            "subject", credential.subject(),
+                            "fingerprint", credential.sha256Fingerprint()));
             return Response.ok(Map.of(
                     "status", "0",
                     "identityId", identityId,
@@ -95,6 +99,10 @@ public class IdentityApiController {
         }
         try {
             IdentityCredential c = credentialService.importCredential(pem, text(req, "identityId"));
+            auditCredential("CREDENTIAL_IMPORT", c.identityId(), "SUCCESS",
+                    Map.of("source", c.source().label(),
+                            "issuer", c.issuer(),
+                            "fingerprint", c.sha256Fingerprint()));
             return Response.ok(Map.of(
                     "status", "0",
                     "identityId", c.identityId(),
@@ -187,6 +195,8 @@ public class IdentityApiController {
             return Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("status", "1", "message", "凭证不存在")).build();
         }
+        auditCredential("CREDENTIAL_REVOKE", identityId, "SUCCESS",
+                Map.of("reason", c.revocationReason() == null ? "" : c.revocationReason()));
         return Response.ok(Map.of("status", "0", "identityId", identityId,
                 "statusLabel", c.status().label(), "reason", c.revocationReason(),
                 "note", "本地已吊销；同步至底座/失效身份库待举证（需真实重要功能设施）")).build();
@@ -330,6 +340,17 @@ public class IdentityApiController {
     private Response badRequest(String message) {
         return Response.status(Response.Status.BAD_REQUEST)
                 .entity(Map.of("status", "1", "message", message)).build();
+    }
+
+    /** 凭证签发/导入/吊销入操作日志（IAM-09 d 明确要求"凭证签发"留痕）。 */
+    private void auditCredential(String event, String identityId, String result,
+                                 Map<String, Object> detail) {
+        if (!com.enotrust.gbaudit.GbAuditLog.shared().enabled()) {
+            return;
+        }
+        com.enotrust.gbaudit.GbAuditLog.shared().record(
+                com.enotrust.gbaudit.AuditCategory.OPERATION, event,
+                com.enotrust.gbaudit.AuditContext.of(identityId), result, detail);
     }
 
     private static KeyPair generateSm2KeyPair() throws Exception {

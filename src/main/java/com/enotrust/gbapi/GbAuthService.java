@@ -95,6 +95,18 @@ public final class GbAuthService {
      * @return 认证结果；ok=false 时 code 为 12*** 类返回码
      */
     public AuthResult authenticate(String connectorProof, String issuerConnectorId) {
+        AuthResult r = authenticateInternal(connectorProof, issuerConnectorId);
+        audit(r, issuerConnectorId);
+        return r;
+    }
+
+    /**
+     * 认证判定本体。
+     *
+     * <p>审计放在 {@link #authenticate} 外层统一记一次，而不是散在各个 return 分支——
+     * 分支里漏一个就少一条"认证失败"证据，而失败记录恰恰是审计最需要的。</p>
+     */
+    private AuthResult authenticateInternal(String connectorProof, String issuerConnectorId) {
         if (minLevel == 0) {
             return AuthResult.ok(0, "LOCAL_DEMO", null,
                     "认证等级 0：已关闭校验（edc.gb.auth.level=0），不得据此判定合规");
@@ -135,6 +147,26 @@ public final class GbAuthService {
         m.put("authIdentity", r.identityId == null ? "" : r.identityId);
         m.put("authDetail", r.detail);
         return m;
+    }
+
+    /** 认证事件入操作日志（IAM-09 d：用户登录/访问行为）。不写凭证明文，只写掩码后的判定结果。 */
+    private void audit(AuthResult r, String issuerConnectorId) {
+        if (!com.enotrust.gbaudit.GbAuditLog.shared().enabled()) {
+            return;
+        }
+        String identity = r.identityId != null && !r.identityId.isBlank()
+                ? r.identityId
+                : (issuerConnectorId == null ? "" : issuerConnectorId);
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("code", r.code);
+        d.put("authLevel", r.level);
+        d.put("authSource", r.source);
+        d.put("minLevel", minLevel);
+        com.enotrust.gbaudit.GbAuditLog.shared().record(
+                com.enotrust.gbaudit.AuditCategory.OPERATION,
+                r.ok ? "AUTH_SUCCESS" : "AUTH_FAIL",
+                com.enotrust.gbaudit.AuditContext.of(identity),
+                r.ok ? "SUCCESS" : "FAILED", d);
     }
 
     private static String mask(String s) {

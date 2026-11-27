@@ -171,18 +171,9 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             return n;
         }
 
-        /** SC-07/SC-08/IAM-09 日志。三类分类已配置；留存与只读归档未接线。 */
+        /** SC-07/SC-08/IAM-09/IAM-10/IAM-13 日志。状态与计数全部来自实际落盘的审计日志。 */
         private Map<String, Object> logging() {
-            Map<String, Object> l = new LinkedHashMap<>();
-            String cats = setting("gb.log.categories");
-            l.put("categories", cats);
-            l.put("categoryCount", cats == null || cats.isBlank() ? 0 : cats.split(",").length);
-            l.put("retentionDays", setting("gb.log.retention.days"));
-            l.put("appendOnlyEnabled", setting("gb.log.appendOnly.enabled"));
-            l.put("status", CONFIG_ONLY);
-            l.put("boundary", "日志分类与留存天数为配置声明；工程无日志落地与定期清理实现，"
-                    + "留存 180 天无法从代码取证。审计日志不可篡改（IAM-13）亦未实现");
-            return l;
+            return new LinkedHashMap<>(com.enotrust.gbaudit.GbAuditLog.shared().snapshot());
         }
 
         /**

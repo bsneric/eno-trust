@@ -21,3 +21,4 @@ com.enotrust.gbapi.GbAuthExtension
 com.enotrust.gbapi.GbCapabilitiesExtension
 com.enotrust.gbidentity.GbIdentityExtension
 com.enotrust.gbapi.GbStatusReportExtension
+com.enotrust.gbaudit.GbAuditExtension

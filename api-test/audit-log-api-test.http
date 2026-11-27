@@ -1,0 +1,69 @@
+### M5 SC-07/SC-08 审计日志验收：三类落盘 → 链校验 → 篡改检测 → 留存清理 → 溯源
+### 前置：Provider 19191（TLS 自签，curl 加 -k），配置 gb.log.* 已启用
+### 日志目录默认 logs/gb-audit（已 gitignore）
+
+@host = https://localhost:19191
+@product = PRODUCT-AUDIT-0001
+@ctrl = CTRL2026112700000000000000000077
+@issuer = consumer-connector-002
+
+### ── 0. 能力快照：看三类日志条数与链状态 ──────────────────
+GET {{host}}/api/gb/audit/stats
+
+### ── 1. 哈希链校验（正常应 ok=true）───────────────────────
+GET {{host}}/api/gb/audit/verify
+
+### ── 2. 造一条真实操作日志（签发演示凭证）────────────────
+POST {{host}}/api/identity/demo/credential
+Content-Type: application/json
+
+{ "identityId": "{{issuer}}" }
+
+### ── 3. 业务交付：带责任链头，验证 IAM-10 字段落盘 ────────
+POST {{host}}/api/data
+Content-Type: application/json
+sequenceNum: b1b2c3d4e5f60718293a4b5c6d7e8f51
+productId: {{product}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: provider-connector-001
+issuerConnectorId: {{issuer}}
+connectorProof: AUTH-AUDIT-002
+X-GB-Principal-Id: org-hotel-ops
+X-GB-Executor-Id: program-etl-01
+X-GB-Executor-Type: PROGRAM
+X-GB-Channel: MQTT
+X-GB-Purpose: nightly-report
+
+{ "subjectId": "org-provider-001", "operation": "view", "region": "CN-Beijing" }
+
+### ── 4. 用量聚合（规则 identityId,productId）──────────────
+GET {{host}}/api/gb/audit/usage
+
+### ── 5. 审计溯源：按分类/事件/身份/日期查（含归档目录）───
+GET {{host}}/api/gb/audit/query?category=business&from=2026-11-27&to=2026-11-27&limit=20
+
+### ── 6. 留存策略自检：回填 200 天（应归档）+ 400 天（应删除）
+POST {{host}}/api/gb/audit/test/backdate
+Content-Type: application/json
+
+{ "daysAgo": 200, "count": 2, "category": "system" }
+
+###
+POST {{host}}/api/gb/audit/test/backdate
+Content-Type: application/json
+
+{ "daysAgo": 400, "count": 1, "category": "system" }
+
+### ── 7. 执行清理，看 archived / purged 列表 ───────────────
+POST {{host}}/api/gb/audit/prune
+
+### ── 8. 清理后再查：归档记录仍可检索（归档 ≠ 丢弃）──────
+GET {{host}}/api/gb/audit/query?category=system&event=RETENTION_SELFTEST
+
+### ── 9. 篡改检测（手工步骤）──────────────────────────────
+### 直接改 logs/gb-audit/business-*.jsonl 某条的 result 字段（不改 hash），再 GET /verify：
+###   期望 ok=false、contentTampered=1、issues[0].type=CONTENT_MISMATCH
+### 删掉同一个文件中间的整行，再 GET /verify：
+###   期望 ok=false、deletedInFile=1、issues[0].type=DELETION_IN_FILE
+### 删掉整天的文件（模拟归档清理），再 GET /verify：
+###   期望 ok=true、seqGaps=1（跨文件缺口，归档所致，不计篡改）

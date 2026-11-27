@@ -1,5 +1,9 @@
 package com.enotrust.transfercn;
 
+import com.enotrust.gbaudit.AuditCategory;
+import com.enotrust.gbaudit.AuditContext;
+import com.enotrust.gbaudit.GbAuditLog;
+import com.enotrust.gbaudit.UsageMeter;
 import com.enotrust.gbapi.GbAuthService;
 import com.enotrust.gbapi.GbHeaders;
 import com.enotrust.gbapi.GbResponse;
@@ -13,6 +17,8 @@ import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
@@ -61,31 +67,37 @@ public class TransferApiController {
             @HeaderParam("connectorProof") String connectorProof,
             @HeaderParam("bodyHash") String bodyHash,
             @HeaderParam("X-Forwarded-For") String xForwardedFor,
+            @Context HttpHeaders hh,
             String body) {
+        long t0 = System.nanoTime();
 
         GbHeaders h = GbHeaders.from(headers(sequenceNum, productId,
                 ctrlInstructiontId != null ? ctrlInstructiontId : ctrlInstructionIdAlias,
                 targetConnectorId, issuerConnectorId, connectorProof, bodyHash, xForwardedFor));
         GbHeaders.ValidationResult vr = h.validate(body);
         if (!vr.ok) {
+            auditBusiness("DATA_API", h, "VALIDATION_ERROR", t0, 0, hh);
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
-        Response auth = authCheck(h);
+        Response auth = authCheck(h, "DATA_API", t0, hh);
         if (auth != null) return auth;
 
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, h.connectorProof()));
         if (rr.code() != null) {
+            auditBusiness("DATA_API", h, "DENIED_GRANT", t0, 0, hh);
             return Response.ok(GbResponse.error(rr.code(), rr.detail())).build();
         }
 
         // 合约状态 + 四态决策闸门：不通过就不给数据。
         var gr = gate.check(rr.grant(), DeliveryGateService.contextFrom(headerMap(h), parseObject(body)));
         if (!gr.pass()) {
-            return blocked(gr);
+            return blocked(gr, h, "DATA_API", t0, hh);
         }
 
         String payload = store.payload(h.productId());
+        auditBusiness("DATA_API", h, "SUCCESS", t0,
+                payload == null ? 0 : payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, hh);
         Map<String, Object> data = new LinkedHashMap<>(gr.toData());
         data.put("sequenceNum", h.sequenceNum());
         data.put("bodyHashVerified", h.bodyHash() != null);
@@ -112,7 +124,9 @@ public class TransferApiController {
             @HeaderParam("bodyHash") String bodyHash,
             @HeaderParam("traceId") String traceId,
             @HeaderParam("streamId") String streamId,
+            @Context HttpHeaders hh,
             String body) {
+        long t0 = System.nanoTime();
 
         Map<String, String> raw = headers(sequenceNum, productId,
                 ctrlInstructiontId != null ? ctrlInstructiontId : ctrlInstructionIdAlias,
@@ -123,20 +137,23 @@ public class TransferApiController {
         // 批量流推的发起方字段是 sourceConnectorId（B.3），复用 issuerConnectorId 槽位
         GbHeaders.ValidationResult vr = h.validate(body);
         if (!vr.ok) {
+            auditBusiness("BATCH_PUSH", h, "VALIDATION_ERROR", t0, 0, hh);
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
-        Response auth = authCheck(h);
+        Response auth = authCheck(h, "BATCH_PUSH", t0, hh);
         if (auth != null) return auth;
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, connectorProof));
         if (rr.code() != null) {
+            auditBusiness("BATCH_PUSH", h, "DENIED_GRANT", t0, 0, hh);
             return Response.ok(GbResponse.error(rr.code(), rr.detail())).build();
         }
         var gr = gate.check(rr.grant(), DeliveryGateService.contextFrom(headerMap(h), parseObject(body)));
         if (!gr.pass()) {
-            return blocked(gr);
+            return blocked(gr, h, "BATCH_PUSH", t0, hh);
         }
         store.payload(productId, body);
+        auditBusiness("BATCH_PUSH", h, "SUCCESS", t0, body == null ? 0 : body.length(), hh);
         Map<String, Object> data = new LinkedHashMap<>(gr.toData());
         data.put("note", "批量推已接收（演示）");
         data.put("bytes", body == null ? 0 : body.length());
@@ -157,7 +174,9 @@ public class TransferApiController {
             @HeaderParam("bodyHash") String bodyHash,
             @HeaderParam("techProviderCode") String techProviderCode,
             @HeaderParam("shardingInfo") String shardingInfo,
+            @Context HttpHeaders hh,
             String body) {
+        long t0 = System.nanoTime();
 
         Map<String, String> raw = headers(sequenceNum, productId,
                 ctrlInstructiontId != null ? ctrlInstructiontId : ctrlInstructionIdAlias,
@@ -167,20 +186,24 @@ public class TransferApiController {
         GbHeaders h = GbHeaders.from(raw);
         GbHeaders.ValidationResult vr = h.validate(body);
         if (!vr.ok) {
+            auditBusiness("BATCH_PULL", h, "VALIDATION_ERROR", t0, 0, hh);
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
-        Response auth = authCheck(h);
+        Response auth = authCheck(h, "BATCH_PULL", t0, hh);
         if (auth != null) return auth;
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, connectorProof));
         if (rr.code() != null) {
+            auditBusiness("BATCH_PULL", h, "DENIED_GRANT", t0, 0, hh);
             return Response.ok(GbResponse.error(rr.code(), rr.detail())).build();
         }
         var gr = gate.check(rr.grant(), DeliveryGateService.contextFrom(headerMap(h), parseObject(body)));
         if (!gr.pass()) {
-            return blocked(gr);
+            return blocked(gr, h, "BATCH_PULL", t0, hh);
         }
         String payload = store.payload(productId);
+        auditBusiness("BATCH_PULL", h, "SUCCESS", t0,
+                payload == null ? 0 : payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, hh);
         Map<String, Object> header = new LinkedHashMap<>();
         header.put("X-Demo-Source", "enotrust-transfercn-batch");
         Map<String, Object> data = new LinkedHashMap<>(gr.toData());
@@ -202,16 +225,19 @@ public class TransferApiController {
             @HeaderParam("connectorProof") String connectorProof,
             @HeaderParam("bodyHash") String bodyHash,
             @HeaderParam("X-Forwarded-For") String xForwardedFor,
+            @Context HttpHeaders hh,
             String body) {
+        long t0 = System.nanoTime();
 
         GbHeaders h = GbHeaders.from(headers(sequenceNum, productId,
                 ctrlInstructiontId != null ? ctrlInstructiontId : ctrlInstructionIdAlias,
                 targetConnectorId, issuerConnectorId, connectorProof, bodyHash, xForwardedFor));
         GbHeaders.ValidationResult vr = h.validate(body);
         if (!vr.ok) {
+            auditBusiness("TRANSFER_NEGOTIATE", h, "VALIDATION_ERROR", t0, 0, hh);
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
-        Response auth = authCheck(h);
+        Response auth = authCheck(h, "TRANSFER_NEGOTIATE", t0, hh);
         if (auth != null) return auth;
         JsonNode req = parse(body);
         if (req == null) {
@@ -243,6 +269,7 @@ public class TransferApiController {
                 "transferreceiveaddrUrl", "https://localhost:19191/api/batchPull"));
         data.put("note", "协商会话存于进程内；真实场景应联动 EDC TransferProcess"
                 + (lengthNote ? "；issuedTime 长度非 20（标准未给格式，带时区 ISO-8601 会更长）" : ""));
+        auditBusiness("TRANSFER_NEGOTIATE", h, "SUCCESS", t0, 0, hh);
         return Response.ok(GbResponse.data(GbReturnCode.SUCCESS, "请求成功", data, null, null)).build();
     }
 
@@ -347,18 +374,65 @@ public class TransferApiController {
         return fromBody != null ? fromBody : connectorProof;
     }
 
-    /** 统一认证拦截：参数校验通过后、业务闸门前调用；失败返回 12*** 码。 */
-    private static Response authCheck(GbHeaders h) {
+    /** 统一认证拦截：参数校验通过后、业务闸门前调用；失败返回 12*** 码，并记审计。 */
+    private Response authCheck(GbHeaders h, String event, long t0, HttpHeaders hh) {
         var r = GbAuthService.shared().authenticate(h.connectorProof(), h.issuerConnectorId());
         if (r.ok) return null;
+        auditBusiness(event, h, "DENIED_AUTH", t0, 0, r.code + " " + r.detail, hh);
         return Response.status(Response.Status.UNAUTHORIZED)
                 .entity(GbResponse.validationError(r.code, r.detail)).build();
     }
 
-    private static Response blocked(DeliveryGateService.GateResult g) {
+    private Response blocked(DeliveryGateService.GateResult g, GbHeaders h, String event,
+                             long t0, HttpHeaders hh) {
+        auditBusiness(event, h, "DENIED_POLICY", t0, 0, g.code() + " " + g.detail(), hh);
         Map<String, Object> d = new LinkedHashMap<>(g.toData());
         d.put("reason", g.detail());
         return Response.ok(GbResponse.data(g.code(), g.detail(), d, null, null)).build();
+    }
+
+    /**
+     * 业务日志 + 用量计量（SC-07 b / SC-08 / IAM-10）。
+     *
+     * <p>一条记录同时承载三件事：访问了哪个数据产品（productId/ctrlInstructiontId）、
+     * 责任链（责任主体/执行者/通道/用途，见 {@link AuditContext}）、以及本次的
+     * 字节数与耗时（用量口径）。耗时是本方法入口到返回的真实耗时，不是估算。</p>
+     */
+    private void auditBusiness(String event, GbHeaders h, String result,
+                               long startNanos, long bytes, HttpHeaders hh) {
+        auditBusiness(event, h, result, startNanos, bytes, "", hh);
+    }
+
+    private void auditBusiness(String event, GbHeaders h, String result,
+                               long startNanos, long bytes, String reason, HttpHeaders hh) {
+        long ms = Math.max(0, (System.nanoTime() - startNanos) / 1_000_000);
+        AuditContext ctx = auditContext(hh, h.issuerConnectorId());
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("productId", h.productId());
+        d.put("ctrlInstructiontId", h.ctrlInstructionId());
+        d.put("targetConnectorId", h.targetConnectorId());
+        d.put("sequenceNum", h.sequenceNum());
+        d.put("bytes", bytes);
+        d.put("durationMs", ms);
+        if (reason != null && !reason.isBlank()) {
+            d.put("reason", reason);
+        }
+        GbAuditLog.shared().record(AuditCategory.BUSINESS, event, ctx, result, d);
+
+        Map<String, String> dims = new LinkedHashMap<>();
+        dims.put("identityId", ctx.identityId());
+        dims.put("principalId", ctx.principalId());
+        dims.put("executorId", ctx.executorId());
+        dims.put("executorType", ctx.executorType());
+        dims.put("channel", ctx.channel());
+        dims.put("productId", h.productId());
+        dims.put("ctrlInstructionId", h.ctrlInstructionId());
+        UsageMeter.shared().record(dims, ms, bytes);
+    }
+
+    /** 责任链上下文：请求头优先，缺失则退回 issuerConnectorId 并标 INFERRED。 */
+    private AuditContext auditContext(HttpHeaders hh, String issuer) {
+        return AuditContext.from(hh == null ? null : hh::getHeaderString, issuer);
     }
 
     private static Map<String, String> headerMap(GbHeaders h) {
