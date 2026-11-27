@@ -1,5 +1,6 @@
 package com.enotrust.identity.service;
 
+import com.enotrust.gbapi.GbAuthService;
 import com.enotrust.identity.model.ChallengeSession;
 import com.enotrust.identity.store.ChallengeStore;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -123,6 +124,11 @@ public class ChallengeService {
         // k) 返回授权码
         String authorizationCode = "AUTH-" + Base64.getEncoder().encodeToString(nonce().getBytes(StandardCharsets.UTF_8));
         s.authenticated(authorizationCode);
+        // 双向验签通过后签发的授权码注册为 2 级凭证（标准 9.2.4 强认证），
+        // 归属挑战方 A；业务接口 connectorProof 用它即可通过统一认证。
+        // 身份标识取 challengerId（A）；业务请求的 issuerConnectorId 需与之匹配。
+        GbAuthService.shared().register(authorizationCode, s.challengerId(), 2,
+                "CHALLENGE", DEFAULT_TTL_MS * 30);
         return new ChallengeResult(true, s.sessionId(), null, aSignature,
                 "双向认证通过：B 身份（" + bVerify.detail() + "）+ A 身份（" + aVerify.detail() + "）",
                 authorizationCode);

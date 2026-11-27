@@ -1,5 +1,6 @@
 package com.enotrust.transfercn;
 
+import com.enotrust.gbapi.GbAuthService;
 import com.enotrust.gbapi.GbHeaders;
 import com.enotrust.gbapi.GbResponse;
 import com.enotrust.gbapi.GbReturnCode;
@@ -69,6 +70,8 @@ public class TransferApiController {
         if (!vr.ok) {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
+        Response auth = authCheck(h);
+        if (auth != null) return auth;
 
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, h.connectorProof()));
@@ -122,6 +125,8 @@ public class TransferApiController {
         if (!vr.ok) {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
+        Response auth = authCheck(h);
+        if (auth != null) return auth;
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, connectorProof));
         if (rr.code() != null) {
@@ -164,6 +169,8 @@ public class TransferApiController {
         if (!vr.ok) {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
+        Response auth = authCheck(h);
+        if (auth != null) return auth;
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, connectorProof));
         if (rr.code() != null) {
@@ -204,6 +211,8 @@ public class TransferApiController {
         if (!vr.ok) {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
+        Response auth = authCheck(h);
+        if (auth != null) return auth;
         JsonNode req = parse(body);
         if (req == null) {
             return Response.status(400).entity(
@@ -280,6 +289,11 @@ public class TransferApiController {
             }
         }
         store.grant(ctrl, productId, authCode, expiryMs, contractId, strategyId);
+        // 合约+策略闸门签发的授权码同时注册为 1 级可认证凭证（来源 CONTRACT）。
+        // 身份标识取 body 的 identityId（缺省用发起方），使 /data 的凭证归属校验可核对。
+        String authIdentity = text(req, "identityId");
+        GbAuthService.shared().register(authCode, authIdentity, 1,
+                "CONTRACT", expiryMs > 0 ? expiryMs - System.currentTimeMillis() : 0);
         String payload = text(req, "payload");
         if (payload != null) store.payload(productId, payload);
 
@@ -331,6 +345,14 @@ public class TransferApiController {
         JsonNode req = parse(body);
         String fromBody = req == null ? null : text(req, "authCode");
         return fromBody != null ? fromBody : connectorProof;
+    }
+
+    /** 统一认证拦截：参数校验通过后、业务闸门前调用；失败返回 12*** 码。 */
+    private static Response authCheck(GbHeaders h) {
+        var r = GbAuthService.shared().authenticate(h.connectorProof(), h.issuerConnectorId());
+        if (r.ok) return null;
+        return Response.status(Response.Status.UNAUTHORIZED)
+                .entity(GbResponse.validationError(r.code, r.detail)).build();
     }
 
     private static Response blocked(DeliveryGateService.GateResult g) {

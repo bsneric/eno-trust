@@ -8,6 +8,17 @@
 @issuer = consumer-connector-002
 @pid = PRODUCT-DEMO-0001
 
+### 0a. 签发本地演示凭证（M5 统一认证后必填；source=LOCAL_DEMO，仅自检联调）
+### 执行后所有正向请求须带 connectorProof: {{proof}}
+POST {{base}}/auth/demoIssue
+Content-Type: application/json
+
+{"identityId": "{{issuer}}", "ttlSeconds": "3600"}
+
+> {%
+    client.global.set("proof", response.body.connectorProof);
+%}
+
 ### 0. 注册本地演示产品（非国标接口，测试准备）
 POST {{base}}/catalogRegister
 Content-Type: application/json
@@ -40,6 +51,7 @@ productId: {{pid}}
 ctrlInstructiontId: {{ctrl}}
 targetConnectorId: {{target}}
 issuerConnectorId: {{issuer}}
+connectorProof: {{proof}}
 
 {
   "keywords": "酒店 脱敏",
@@ -56,6 +68,7 @@ productId: {{pid}}
 ctrlInstructiontId: {{ctrl}}
 targetConnectorId: {{target}}
 issuerConnectorId: {{issuer}}
+connectorProof: {{proof}}
 
 {"offset": "0", "limit": "10"}
 
@@ -67,6 +80,7 @@ productId: {{pid}}
 ctrlInstructiontId: {{ctrl}}
 targetConnectorId: {{target}}
 issuerConnectorId: {{issuer}}
+connectorProof: {{proof}}
 
 {"productId": "{{pid}}"}
 
@@ -88,6 +102,7 @@ productId: {{pid}}
 ctrlInstructiontId: {{ctrl}}
 targetConnectorId: {{target}}
 issuerConnectorId: {{issuer}}
+connectorProof: {{proof}}
 
 {"offset": "0", "limit": "10", "order": "random"}
 
@@ -99,5 +114,6 @@ productId: {{pid}}
 ctrlInstructionId: {{ctrl}}
 targetConnectorId: {{target}}
 issuerConnectorId: {{issuer}}
+connectorProof: {{proof}}
 
 {"productId": "{{pid}}"}

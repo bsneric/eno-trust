@@ -1,5 +1,6 @@
 package com.enotrust.catalog;
 
+import com.enotrust.gbapi.GbAuthService;
 import com.enotrust.gbapi.GbHeaders;
 import com.enotrust.gbapi.GbResponse;
 import com.enotrust.gbapi.GbReturnCode;
@@ -63,6 +64,8 @@ public class CatalogApiController {
         if (!vr.ok) {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
+        Response auth = authCheck(h);
+        if (auth != null) return auth;
 
         JsonNode req = parse(body);
         if (req == null) {
@@ -123,6 +126,8 @@ public class CatalogApiController {
         if (!vr.ok) {
             return Response.status(400).entity(GbResponse.validationError(vr.code, vr.message)).build();
         }
+        Response auth = authCheck(h);
+        if (auth != null) return auth;
 
         JsonNode req = parse(body);
         if (req == null) {
@@ -194,6 +199,14 @@ public class CatalogApiController {
 
     private static void put(Map<String, String> m, String k, String v) {
         if (v != null) m.put(k, v);
+    }
+
+    /** 统一认证拦截：参数校验通过后、业务逻辑前调用；失败返回 12*** 码。 */
+    private static Response authCheck(GbHeaders h) {
+        var r = GbAuthService.shared().authenticate(h.connectorProof(), h.issuerConnectorId());
+        if (r.ok) return null;
+        return Response.status(Response.Status.UNAUTHORIZED)
+                .entity(GbResponse.validationError(r.code, r.detail)).build();
     }
 
     private JsonNode parse(String body) {

@@ -1,0 +1,95 @@
+### 国标统一认证接口测试（6.2.1 b / 身份国标 7.2.3 / 9.2.4）
+### 前提：Provider 已启动于 localhost:19191
+### 本脚本覆盖：无凭证、无效凭证、演示凭证正向、挑战应答签发 2 级凭证、凭证来源溯源
+
+@host = http://localhost:19191/api
+@seq = a1b2c3d4e5f60718293a4b5c6d7e8f90
+@ctrl = CTRL2026112700000000000000000011
+@productId = PRODUCT-DEMO-0001
+@target = provider-connector-001
+@issuer = consumer-connector-002
+
+### 0 - 认证服务状态
+POST {{host}}/auth/status
+Content-Type: application/json
+
+{}
+
+### 1 - 签发本地演示凭证（1 级，LOCAL_DEMO，仅自检联调）
+POST {{host}}/auth/demoIssue
+Content-Type: application/json
+
+{"identityId": "{{issuer}}", "ttlSeconds": "3600"}
+
+> {%- capture proof -%}{{response.body.connectorProof}}{%- endcapture -%}
+
+### 2 - 无凭证访问 /data → 期望 12009
+POST {{host}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{productId}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+
+{"operation": "view"}
+
+### 3 - 无效凭证访问 /data → 期望 12001
+POST {{host}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{productId}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: AUTH-NOT-REGISTERED
+
+{"operation": "view"}
+
+### 4 - 演示凭证访问 /catalogSearch → 参数合法 + 凭证有效
+POST {{host}}/catalogSearch
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{productId}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{proof}}
+
+{"keywords": "酒店", "offset": "0", "limit": "10"}
+
+### 5 - 挑战应答签发 2 级凭证：先造 A/B 自签凭证
+POST {{host}}/identity/demo/credential
+Content-Type: application/json
+
+{"identityId": "consumer-connector-002"}
+
+### 6 - 造被挑战方 B 凭证
+POST {{host}}/identity/demo/credential
+Content-Type: application/json
+
+{"identityId": "provider-connector-001"}
+
+### 7 - 发起挑战
+POST {{host}}/identity/challenge
+Content-Type: application/json
+
+{"challengerId": "consumer-connector-002", "responderId": "provider-connector-001"}
+
+### 8 - 应答挑战，取 authorizationCode（2 级凭证）
+POST {{host}}/identity/challenge/respond
+Content-Type: application/json
+
+{"sessionId": "<上一步 sessionId>"}
+
+### 9 - 用 2 级凭证访问 /data（归属 consumer-connector-002）
+POST {{host}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{productId}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: consumer-connector-002
+connectorProof: <上一步 authorizationCode>
+
+{"operation": "view"}
