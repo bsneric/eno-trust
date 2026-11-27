@@ -673,6 +673,153 @@ paths:
       responses:
         '200': { description: '验签结果（structurallyValid / cryptoVerified）' }
 
+  # ══ 身份国标 8.2 表 1（IAM-08 / IAM-02）══════════════════════════
+  /identity/verify:
+    post:
+      tags: [identity]
+      summary: identityVerify 身份校验（8.2 表 1）
+      operationId: identityVerify
+      description: 一次调用完成双向挑战应答并签发 2 级授权码；跨连接器场景由对端改用 challenge + challenge/respond
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [challengerId, responderId]
+              properties:
+                challengerId: { type: string, description: 挑战方 A 身份标识码 }
+                responderId: { type: string, description: 被挑战方 B 身份标识码 }
+      responses:
+        '200': { description: '认证结果（verified / authorizationCode / authLevel=2 / steps）' }
+
+  /identity/connector/register:
+    post:
+      tags: [identity]
+      summary: connectorRegistry 接入连接器注册（8.2 表 1）
+      operationId: connectorRegistry
+      description: 接入地址强制 https（IAM-02 运行时强制）；提供凭证指纹时须已在凭证库中
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [connectorId, name, endpoint]
+              properties:
+                connectorId: { type: string, maxLength: 32, description: 身份标识码 }
+                name: { type: string }
+                endpoint:
+                  type: string
+                  format: uri
+                  pattern: '^https://'
+                  description: 接入地址，必须 https
+                regionCode: { type: string, description: 区域编码 }
+                credentialFingerprint: { type: string, description: 凭证 SHA-256 指纹 }
+                capabilities:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200': { description: '注册结果（status=ACTIVE，含 registrySize）' }
+
+  /identity/connector/update:
+    post:
+      tags: [identity]
+      summary: connectorUpdate 更新注册信息（8.2 表 1）
+      operationId: connectorUpdate
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [connectorId]
+              properties:
+                connectorId: { type: string, maxLength: 32 }
+                name: { type: string }
+                endpoint:
+                  type: string
+                  format: uri
+                  pattern: '^https://'
+                regionCode: { type: string }
+                capabilities:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200': { description: 更新结果 }
+
+  /identity/connector/close:
+    post:
+      tags: [identity]
+      summary: connectorClose 注销连接器（8.2 表 1 / 7.2.2）
+      operationId: connectorClose
+      description: 注销后状态置 CLOSED，并联动吊销该身份的本地凭证
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              required: [connectorId]
+              properties:
+                connectorId: { type: string, maxLength: 32 }
+                reason: { type: string }
+      responses:
+        '200': { description: '注销结果（credentialRevoked 布尔）' }
+
+  /identity/provider/list:
+    get:
+      tags: [identity]
+      summary: GetIdentityProviderList 根凭证列表（8.2 表 1）
+      operationId: getIdentityProviderList
+      responses:
+        '200': { description: '信任锚列表（total / providers）' }
+
+  /identity/status:
+    get:
+      tags: [identity]
+      summary: getIdentityStatus 身份状态（8.2 表 1）
+      operationId: getIdentityStatus
+      parameters:
+        - name: identityId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: '凭证状态 + 注册状态 + 信任锚 + 认证等级聚合' }
+
+  /identity/region/cert:
+    get:
+      tags: [identity]
+      summary: getRegionCert 区域证书（8.2 表 1）
+      operationId: getRegionCert
+      description: 未配置区域节点时返回 12005，不返回假证书
+      parameters:
+        - name: regionCode
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        '200': { description: '区域证书（certPem / fingerprint）或 12005' }
+
+  /identity/region/resolve:
+    post:
+      tags: [identity]
+      summary: regionNodeResolution 区域节点解析（8.2 表 1）
+      operationId: regionNodeResolution
+      description: 解析来源为本地配置（resolution=LOCAL_CONFIG）；跨区域路由未接入时返回 13000
+      requestBody:
+        required: true
+        content:
+          application/json; charset=UTF-8:
+            schema:
+              type: object
+              properties:
+                regionCode: { type: string }
+                identityId: { type: string }
+      responses:
+        '200': { description: '区域节点地址（node / resolution）' }
+
   # ══ 认证（非国标，本地演示）═══════════════════════════════════════
   /auth/demoIssue:
     post:

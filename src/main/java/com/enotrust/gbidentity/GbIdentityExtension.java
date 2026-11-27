@@ -1,0 +1,49 @@
+package com.enotrust.gbidentity;
+
+import com.enotrust.identity.IdentityApiExtension;
+import com.enotrust.identity.service.CredentialService;
+import org.eclipse.edc.runtime.metamodel.annotation.Inject;
+import org.eclipse.edc.spi.system.ServiceExtension;
+import org.eclipse.edc.spi.system.ServiceExtensionContext;
+import org.eclipse.edc.web.spi.WebService;
+
+/**
+ * 身份国标 8.2 表 1 接口扩展：连接器注册、身份状态、提供方列表、区域证书与区域节点解析。
+ *
+ * <p>与 {@link IdentityApiExtension} 共用同一个 {@code CredentialStore}（静态共享），
+ * 保证"注册时校验凭证指纹、注销时吊销凭证、查询状态"读的是同一份数据。</p>
+ *
+ * <p>区域相关配置项：</p>
+ * <ul>
+ *   <li>{@code edc.gb.identity.region.code}——本节点所属区域编码；为空则不提供区域证书/解析</li>
+ *   <li>{@code edc.gb.identity.region.node}——区域节点地址</li>
+ *   <li>{@code edc.gb.identity.region.cert.identity}——区域证书在凭证库中的身份标识</li>
+ * </ul>
+ */
+public class GbIdentityExtension implements ServiceExtension {
+
+    @Inject
+    private WebService webService;
+
+    @Override
+    public String name() {
+        return "GB/T Identity Registry API";
+    }
+
+    @Override
+    public void initialize(ServiceExtensionContext context) {
+        CredentialService credentialService = new CredentialService(IdentityApiExtension.sharedCredentialStore());
+        String regionCode = context.getSetting("edc.gb.identity.region.code", "");
+        String regionNode = context.getSetting("edc.gb.identity.region.node", "");
+        String regionCertIdentity = context.getSetting("edc.gb.identity.region.cert.identity", "");
+
+        GbIdentityService service = new GbIdentityService(credentialService,
+                ConnectorRegistryStore.shared(), regionCode, regionNode, regionCertIdentity);
+        webService.registerResource(new GbIdentityApiController(service));
+
+        context.getMonitor().info("GbIdentityExtension: 8.2 身份接口已注册（register/update/close + "
+                + "providerList/status/regionCert/regionResolve）；区域="
+                + (regionCode.isBlank() ? "未配置（区域证书与解析返回 12005）" : regionCode)
+                + "；注册表条目=" + ConnectorRegistryStore.shared().size());
+    }
+}

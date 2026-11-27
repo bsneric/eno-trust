@@ -69,6 +69,20 @@ public final class GbAuthService {
         return code != null && tickets.remove(code) != null;
     }
 
+    /**
+     * 按身份注销其全部授权码（连接器注销时联动，防止已签发凭证继续取数）。
+     *
+     * @return 被注销的凭证数量
+     */
+    public int revokeIdentity(String identityId) {
+        if (identityId == null || identityId.isBlank()) {
+            return 0;
+        }
+        int before = tickets.size();
+        tickets.entrySet().removeIf(e -> identityId.equals(e.getValue().identityId()));
+        return before - tickets.size();
+    }
+
     public int size() {
         return tickets.size();
     }

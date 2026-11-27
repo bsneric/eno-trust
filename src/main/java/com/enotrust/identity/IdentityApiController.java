@@ -237,6 +237,60 @@ public class IdentityApiController {
                 "detail", result.detail())).build();
     }
 
+    /**
+     * identityVerify（身份国标 8.2 表 1）：一次调用完成双向挑战应答，返回授权码。
+     *
+     * <p>标准里这是对端调用本连接器的认证入口。单进程演示时 A/B 两端都在本连接器，
+     * 所以一步走完；跨连接器场景下对端应改用 {@code /identity/challenge} +
+     * {@code /identity/challenge/respond} 两步（本接口会在私钥不在本地时明确说明）。</p>
+     */
+    @POST
+    @Path("/identity/verify")
+    public Response identityVerify(String body) {
+        JsonNode req = parse(body);
+        String challenger = text(req, "challengerId");
+        String responder = text(req, "responderId");
+        if (challenger == null || responder == null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(com.enotrust.gbapi.GbResponse.error(
+                            com.enotrust.gbapi.GbReturnCode.REQUIRED_EMPTY,
+                            "必填参数为空: challengerId, responderId")).build();
+        }
+        KeyPair aKeys = demoKeys.get(challenger);
+        KeyPair bKeys = demoKeys.get(responder);
+        if (aKeys == null || bKeys == null) {
+            return Response.ok(com.enotrust.gbapi.GbResponse.error(
+                    com.enotrust.gbapi.GbReturnCode.INTERFACE_UNAVAILABLE,
+                    "本接口要求双方私钥都在本连接器（单进程演示）；"
+                            + "跨连接器认证请由对端调用 /identity/challenge + /identity/challenge/respond")).build();
+        }
+        var step1 = challengeService.challenge(challenger, responder, bKeys.getPrivate());
+        if (!step1.ok()) {
+            return Response.ok(com.enotrust.gbapi.GbResponse.error(
+                    com.enotrust.gbapi.GbReturnCode.CERT_INVALID, step1.detail())).build();
+        }
+        var step2 = challengeService.respond(step1.sessionId(), aKeys.getPrivate());
+        if (!step2.ok()) {
+            return Response.ok(com.enotrust.gbapi.GbResponse.error(
+                    com.enotrust.gbapi.GbReturnCode.CERT_INVALID, step2.detail())).build();
+        }
+        java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("sessionId", step2.sessionId());
+        data.put("challengerId", challenger);
+        data.put("responderId", responder);
+        data.put("verified", true);
+        data.put("authorizationCode", step2.authorizationCode() == null ? "" : step2.authorizationCode());
+        data.put("authLevel", 2);
+        data.put("steps", java.util.List.of(
+                "A 提交凭证与随机码", "B 校验 A 凭证并回送 B 签名", "A 验 B 签名并回送 A 签名",
+                "B 验 A 签名后签发授权码（2 级）"));
+        data.put("note", "双向 SM3withSM2 真验签；授权码已登记为 2 级 CHALLENGE 凭证");
+        return Response.ok(com.enotrust.gbapi.GbResponse.data(
+                com.enotrust.gbapi.GbReturnCode.SUCCESS,
+                com.enotrust.gbapi.GbReturnCode.message(com.enotrust.gbapi.GbReturnCode.SUCCESS),
+                data, null, null)).build();
+    }
+
     /** 用指定凭证公钥验签——cn-contract / cn-policy 复用的真验签入口。 */
     @POST
     @Path("/identity/verify-signature")
