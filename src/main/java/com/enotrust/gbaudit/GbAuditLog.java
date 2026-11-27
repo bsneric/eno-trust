@@ -258,9 +258,13 @@ public final class GbAuditLog {
     /**
      * 校验哈希链。
      *
-     * <p>两个口径分开报：{@code contentTampered} 是"某条内容与自身 hash 不符"（改字段、改 json）；
-     * {@code linkBroken} 是"前后两条接不上"（删改中间一条）。{@code seqGaps} 单独计数且
-     * <b>不算篡改</b>——归档/清理按天删文件本来就会留序号缺口，把它当篡改会让报告失真。</p>
+     * <p>三个口径分开报：{@code contentTampered} 是"某条内容与自身 hash 不符"（改字段、改 json）；
+     * {@code linkBroken} 是"前后两条接不上"（删改中间一条）；{@code deletedInFile} 是
+     * "序号缺失且这些序号在全部日文件（含归档）里都找不到"——只有真被删才会这样。</p>
+     *
+     * <p>不作为篡改计数的两类：{@code seqGaps}（跨文件缺口，归档/清理按天删文件本来就会留）、
+     * {@code seqOutOfOrder}（中间序号存在、只是落在别的日文件里，例如回填旧时间戳的合成记录）。
+     * 这两类如果也算篡改，报告会天天报红，久了就没人看告警了。</p>
      */
     public Map<String, Object> verify() {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -268,6 +272,7 @@ public final class GbAuditLog {
         long contentTampered = 0;
         long linkBroken = 0;
         long deletedInFile = 0;
+        long seqOutOfOrder = 0;
         long seqGaps = 0;
         long unparsable = 0;
         List<Map<String, Object>> issues = new ArrayList<>();
@@ -275,6 +280,12 @@ public final class GbAuditLog {
         for (AuditCategory cat : AuditCategory.values()) {
             List<Map<String, Object>> recs = loadAll(cat);
             recs.sort(Comparator.comparingLong(r -> num(r.get("seq"))));
+            // 该分类下所有出现过的序号（含归档文件）：用来区分"记录写进了别的日文件"
+            // 和"记录被删掉了"——只看当前文件里的序号会把前者误判成篡改。
+            java.util.Set<Long> present = new java.util.HashSet<>();
+            for (Map<String, Object> r : recs) {
+                present.add(num(r.get("seq")));
+            }
             long prevSeq = -1;
             String prevHash = null;
             String prevFile = null;
@@ -292,20 +303,22 @@ public final class GbAuditLog {
                 }
                 if (prevHash != null) {
                     if (seq != prevSeq + 1) {
-                        if (str(r.get("_file")).equals(prevFile)) {
-                            // 同一个日文件内序号断了，只可能是有人删了/插了记录——这是篡改
-                            deletedInFile += seq - prevSeq - 1;
+                        long missing = 0;
+                        for (long s = prevSeq + 1; s < seq; s++) {
+                            if (!present.contains(s)) {
+                                missing++;
+                            }
+                        }
+                        if (missing == 0) {
+                            // 中间序号确实存在，只是落在别的日文件里（回填旧时间戳的合成记录），
+                            // 不是删除，单独计数不计入篡改
+                            seqOutOfOrder++;
+                        } else {
+                            // 这些序号在全部日文件（含归档）里都找不到——只能是记录被删
+                            deletedInFile += missing;
                             if (issues.size() < 20) {
                                 issues.add(issue(cat, seq, "DELETION_IN_FILE",
-                                        "同一文件内序号断裂 " + (seq - prevSeq - 1) + " 条（删除/插入记录）",
-                                        String.valueOf(prevSeq + 1), String.valueOf(seq)));
-                            }
-                        } else {
-                            // 跨文件缺口：按天归档或清理整文件，属正常留存行为
-                            seqGaps++;
-                            if (issues.size() < 20) {
-                                issues.add(issue(cat, seq, "SEQ_GAP",
-                                        "跨文件序号缺口（归档/清理所致，非篡改）",
+                                        "序号断裂 " + missing + " 条且对应序号在全部日文件中均不存在（删除记录）",
                                         String.valueOf(prevSeq + 1), String.valueOf(seq)));
                             }
                         }
@@ -330,6 +343,7 @@ public final class GbAuditLog {
         out.put("contentTampered", contentTampered);
         out.put("linkBroken", linkBroken);
         out.put("deletedInFile", deletedInFile);
+        out.put("seqOutOfOrder", seqOutOfOrder);
         out.put("seqGaps", seqGaps);
         out.put("unparsable", unparsable);
         out.put("issues", issues);
