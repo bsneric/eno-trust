@@ -46,6 +46,32 @@ public final class ConnectorCsr {
     private volatile String error = "";
     private volatile boolean generated;
 
+    /**
+     * 落盘位置。默认仍是 {@code certs/connector-csr.*}，可用
+     * {@code gb.connector.csr.file} / {@code gb.connector.csr.keyFile} 覆盖。
+     *
+     * <p>为什么必须能改：provider 与 consumer 通常在同一工作目录启动，
+     * 路径写死会让两个连接器读到同一份 CSR 和同一把私钥——它们就成了同一个身份，
+     * 注册表里也分不出来。分实例各占一份路径，是双实例部署的前提。</p>
+     */
+    private volatile String csrFile = CSR_FILE;
+    private volatile String keyFilePath = KEY_FILE;
+
+    /** 配置 CSR 与私钥的落盘路径（在 {@link #ensure} 之前调用）。 */
+    public void configurePaths(String csrFile, String keyFile) {
+        if (csrFile != null && !csrFile.isBlank()) {
+            this.csrFile = csrFile.trim();
+        }
+        if (keyFile != null && !keyFile.isBlank()) {
+            this.keyFilePath = keyFile.trim();
+        }
+    }
+
+    /** 当前 CSR 路径，供状态接口与日志显示真实位置。 */
+    public String csrFile() {
+        return csrFile;
+    }
+
     private ConnectorCsr() {
     }
 
@@ -67,9 +93,13 @@ public final class ConnectorCsr {
      */
     public synchronized void ensure(String subjectId, String org, String address, boolean allowGen) {
         try {
-            Path csrPath = Path.of(CSR_FILE);
+            Path csrPath = Path.of(csrFile);
             if (Files.exists(csrPath)) {
                 load(Files.readString(csrPath, StandardCharsets.UTF_8));
+                // 复用时也报出真实私钥位置，否则状态接口会让人以为这把钥匙不在手上
+                if (Files.exists(Path.of(keyFilePath))) {
+                    this.keyFile = keyFilePath;
+                }
                 return;
             }
             if (!allowGen) {
@@ -132,14 +162,14 @@ public final class ConnectorCsr {
                 + "\n-----END CERTIFICATE REQUEST-----\n";
 
         writeKey(kp.getPrivate());
-        Path csrPath = Path.of(CSR_FILE);
+        Path csrPath = Path.of(csrFile);
         Files.createDirectories(csrPath.getParent());
         Files.writeString(csrPath, text, StandardCharsets.UTF_8);
 
         this.pem = text;
         this.subject = req.getSubject().toString();
         this.fingerprint = sha256Hex(der);
-        this.keyFile = KEY_FILE;
+        this.keyFile = keyFilePath;
         this.generated = true;
         this.error = "";
     }
@@ -147,7 +177,7 @@ public final class ConnectorCsr {
     private void writeKey(PrivateKey key) throws Exception {
         String body = Base64.getMimeEncoder(64, new byte[]{'\n'})
                 .encodeToString(key.getEncoded());
-        Path keyPath = Path.of(KEY_FILE);
+        Path keyPath = Path.of(keyFilePath);
         Files.createDirectories(keyPath.getParent());
         Files.writeString(keyPath, "-----BEGIN PRIVATE KEY-----\n" + body
                 + "\n-----END PRIVATE KEY-----\n", StandardCharsets.UTF_8);
@@ -167,6 +197,7 @@ public final class ConnectorCsr {
         m.put("sha256", fingerprint);
         m.put("keyBits", 2048);
         m.put("algorithm", "SHA256withRSA");
+        m.put("csrFile", csrFile);
         m.put("privateKeyFile", keyFile.isEmpty() ? "" : keyFile);
         m.put("generatedOnStartup", generated);
         m.put("note", "本地生成的 PKCS#10 请求，未提交任何注册机构、无签发回执；"

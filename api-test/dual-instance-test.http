@@ -1,0 +1,188 @@
+### 双实例联调：provider 19191 + consumer 29191（D3）
+###
+### 前提：`scripts/make-dist.sh` 产出后，在包目录里分别跑 ./run-provider.sh 与 ./run-consumer.sh。
+### 两份配置的端口、日志目录、CSR 路径、gb.connector.sn 都已经分开，不用改。
+###
+### 这套脚本验四件事：
+###   1. 两个实例各服务自己的国标端点，身份不串
+###   2. 一端的国标请求能被另一端校验并受理（五必填头 + connectorProof）
+###   3. 跨实例数据接口返回的是国标返回码，不是连接失败或 500
+###   4. 审计链各写各的目录、各自完整
+
+@provider = http://localhost:19191/api
+@consumer = http://localhost:29191/api
+
+@seqP = 5f3a9c1e7b2d4806a1c3e5f7902b8d64
+@seqC = 7c1d4b8a9e2f4a6b8c0d1e2f3a4b5c6d
+@ctrlP = CTRL2026112800000000000000000011
+@ctrlC = CTRL2026112800000000000000000021
+@targetP = provider-connector-001
+@targetC = consumer-connector-002
+
+### ── 1. 身份分离：两个实例的 type / sn / CSR 路径与指纹都不同 ──────────
+GET {{provider}}/gb/capabilities
+
+###
+GET {{consumer}}/gb/capabilities
+
+### ── 2. 取本地演示凭证（各自给自己的对端签发）────────────────────────
+POST {{provider}}/auth/demoIssue
+Content-Type: application/json
+
+{ "identityId": "consumer-connector-002", "ttlSeconds": "3600" }
+
+> {% client.global.set("proofP", response.body.connectorProof); %}
+
+###
+POST {{consumer}}/auth/demoIssue
+Content-Type: application/json
+
+{ "identityId": "provider", "ttlSeconds": "3600" }
+
+> {% client.global.set("proofC", response.body.connectorProof); %}
+
+### ── 3. 跨实例目录检索：consumer 身份调 provider 的目录 ────────────────
+POST {{provider}}/catalogSearch
+Content-Type: application/json
+sequenceNum: {{seqP}}
+productId: PRODUCT-QUERY
+ctrlInstructiontId: {{ctrlP}}
+targetConnectorId: {{targetP}}
+issuerConnectorId: {{targetC}}
+connectorProof: {{proofP}}
+X-Forwarded-For: 127.0.0.1
+
+{ "keywords": "", "order": "dsc", "offset": "0", "limit": "10" }
+
+### ── 4. 反向：provider 身份调 consumer 的目录 ─────────────────────────
+POST {{consumer}}/catalogSearch
+Content-Type: application/json
+sequenceNum: {{seqC}}
+productId: PRODUCT-QUERY
+ctrlInstructiontId: {{ctrlC}}
+targetConnectorId: {{targetC}}
+issuerConnectorId: provider
+connectorProof: {{proofC}}
+X-Forwarded-For: 127.0.0.1
+
+{ "keywords": "", "order": "dsc", "offset": "0", "limit": "10" }
+
+### ── 5. 跨实例数据接口（未授权时应回国标码，不是 500）─────────────────
+### 期望：code=12001「控制指令编号未登记授权」
+POST {{provider}}/data
+Content-Type: application/json
+sequenceNum: {{seqP}}
+productId: test-product-001
+ctrlInstructiontId: {{ctrlP}}
+targetConnectorId: {{targetP}}
+issuerConnectorId: {{targetC}}
+connectorProof: {{proofP}}
+X-Forwarded-For: 127.0.0.1
+
+{ "operation": "view" }
+
+### ── 6. 完整交付往返（在 consumer 上备授权，再由 provider 身份取数）────
+### 6.1 建合约 → 6.2 签署 → 6.3 下发策略 → 6.4 换授权码 → 6.5 取数
+POST {{consumer}}/contractCreate
+Content-Type: application/json
+
+{
+  "contractName": "跨实例交付-consumer",
+  "contractAbstract": "双实例联调：合约与策略闸门介入交付",
+  "issueTime": "2026-11-28T00:00:00Z",
+  "activationTime": "2026-11-28T00:00:00Z",
+  "endTime": "2027-11-28T00:00:00Z",
+  "signMode": "01",
+  "issuerId": "eno-consumer",
+  "issuerEntityId": "entity-consumer-001",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+> {% client.global.set("cid", response.body.contractId); %}
+
+###
+POST {{consumer}}/contractNegotiate
+Content-Type: application/json
+
+{
+  "contractId": "{{cid}}",
+  "signatureList": [
+    { "EntityId": "entity-consumer-001", "signature": "c2lnLXByb3ZpZGVy", "signatoryTime": "2026-11-28T00:10:00Z" },
+    { "EntityId": "entity-peer-001", "signature": "c2lnLWNvbnN1bWVy", "signatoryTime": "2026-11-28T00:15:00Z" }
+  ]
+}
+
+###
+POST {{consumer}}/strategySend
+Content-Type: application/json
+
+{
+  "contractId": "{{cid}}",
+  "strategyId": "strategy-dual-consumer",
+  "strategyVersion": "v1",
+  "transactionExecutionStrategy": {
+    "usageControlStrategy": {
+      "time": { "validTimeRange": { "start": "2026-01-01T00:00:00Z", "end": "2027-12-31T23:59:59Z" } },
+      "location": { "regionLimit": ["CN-Beijing"] },
+      "subject": { "allowedUsers": ["org-provider-001"] },
+      "behavior": { "allowedPurposes": ["view"], "sendUsageLogs": true }
+    }
+  },
+  "issuedAt": "2026-11-28T00:20:00Z",
+  "signature": "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+}
+
+###
+POST {{consumer}}/transferAuthorize
+Content-Type: application/json
+
+{
+  "ctrlInstructiontId": "{{ctrlC}}",
+  "productId": "hotel-night-audit",
+  "contractId": "{{cid}}",
+  "strategyId": "strategy-dual-consumer",
+  "authCode": "AUTH-DUAL-CONSUMER",
+  "ttlSeconds": "3600",
+  "payload": "[{\"room\":\"B202\",\"night\":2}]"
+}
+
+### 期望：code=10000、complianceGate=PASS、bodySource=IN_PROCESS_DEMO、body 与 payload 一致
+### 注意 consumer 配置里 ACL 规则是 hotel-night-audit=provider，所以 issuer 必须是 provider
+POST {{consumer}}/data
+Content-Type: application/json
+sequenceNum: {{seqC}}
+productId: hotel-night-audit
+ctrlInstructiontId: {{ctrlC}}
+targetConnectorId: {{targetC}}
+issuerConnectorId: provider
+connectorProof: AUTH-DUAL-CONSUMER
+X-Forwarded-For: 127.0.0.1
+
+{ "subjectId": "org-provider-001", "operation": "view", "region": "CN-Beijing" }
+
+### ── 7. 审计链：两个目录、两套链，各自 ok ─────────────────────────────
+GET {{provider}}/gb/audit/stats
+X-GB-Operator-Id: ops-auditor
+X-GB-Operator-Token: auditor-token-demo
+
+###
+GET {{provider}}/gb/audit/verify
+X-GB-Operator-Id: ops-auditor
+X-GB-Operator-Token: auditor-token-demo
+
+###
+GET {{consumer}}/gb/audit/verify
+X-GB-Operator-Id: consumer-auditor
+X-GB-Operator-Token: consumer-auditor-token-demo
+
+### ── 8. 权限各自独立：账号与 ACL 规则两套，令牌不通用 ─────────────────
+GET {{provider}}/gb/security/status
+
+###
+GET {{consumer}}/gb/security/status
+
+### 负例：拿 provider 的令牌去调 consumer 的审计
+### 期望 403 + 12001「运维令牌无效或已停用」——两个实例的账号表各自独立，令牌不通用
+GET {{consumer}}/gb/audit/verify
+X-GB-Operator-Id: ops-auditor
+X-GB-Operator-Token: auditor-token-demo

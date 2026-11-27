@@ -147,9 +147,10 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             c.put("name", setting("gb.connector.name"));
             c.put("address", setting("gb.connector.address"));
             c.put("networkType", setting("gb.connector.networkType"));
-            c.put("subjectName", setting("gb.connector.subject.name"));
+            // properties 按 ISO-8859-1 读入，中文主体名会变成乱码；这里还原成可读文本
+            c.put("subjectName", GbText.repair(setting("gb.connector.subject.name")));
             c.put("subjectId", setting("gb.connector.subject.id"));
-            c.put("vendorName", setting("gb.connector.vendor.name"));
+            c.put("vendorName", GbText.repair(setting("gb.connector.vendor.name")));
             c.put("vendorUscc", setting("gb.connector.vendor.uscc"));
             c.put("sn", setting("gb.connector.sn"));
             c.put("version", setting("gb.connector.version"));

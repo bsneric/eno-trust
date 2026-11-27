@@ -45,6 +45,11 @@ public class GbIdentityExtension implements ServiceExtension {
         // 已有 certs/connector-csr.pem 就复用，没有则按配置决定是否生成。
         String csrConfig = context.getSetting("gb.connector.csr", "");
         boolean csrGen = "true".equalsIgnoreCase(context.getSetting("gb.connector.csr.generate", "false"));
+        // 分实例落盘：provider 与 consumer 同目录启动时，写死路径会让两者共用同一份
+        // CSR 和私钥，等于同一个身份。默认值保持向后兼容，双实例时显式分开。
+        ConnectorCsr.shared().configurePaths(
+                context.getSetting("gb.connector.csr.file", ""),
+                context.getSetting("gb.connector.csr.keyFile", ""));
         if (!csrConfig.isBlank()) {
             ConnectorCsr.shared().useConfigured(csrConfig);
         } else {

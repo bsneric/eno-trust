@@ -72,7 +72,7 @@ public class GbStatusReportExtension implements ServiceExtension {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("connectorId", context.getSetting("gb.connector.sn",
                 context.getSetting("edc.participant.id", "unknown")));
-        p.put("connectorName", context.getSetting("gb.connector.name", "unknown"));
+        p.put("connectorName", GbText.repair(context.getSetting("gb.connector.name", "unknown")));
         p.put("connectorAddress", context.getSetting("gb.connector.address", ""));
         p.put("version", context.getSetting("gb.connector.version", ""));
         p.put("connectorType", context.getSetting("gb.connector.type", ""));
