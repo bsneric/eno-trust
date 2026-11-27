@@ -103,6 +103,31 @@ const routes = [
     component: () => import('../views/consumer/contracts/ContractAgreementView.vue'),
     meta: { title: '合约协议', icon: 'List', role: 'consumer' }
   },
+  // 国标接口（NDI—TR—2025—05）：两个角色都有，不按 role 过滤
+  {
+    path: '/gb/catalog',
+    name: 'GbCatalog',
+    component: () => import('../views/gb/catalog/GbCatalogView.vue'),
+    meta: { title: '国标目录', icon: 'Search' }
+  },
+  {
+    path: '/gb/audit',
+    name: 'GbAudit',
+    component: () => import('../views/gb/audit/GbAuditView.vue'),
+    meta: { title: '审计日志', icon: 'Files' }
+  },
+  {
+    path: '/gb/security',
+    name: 'GbSecurity',
+    component: () => import('../views/gb/security/GbSecurityView.vue'),
+    meta: { title: '权限与 ACL', icon: 'Lock' }
+  },
+  {
+    path: '/gb/identity',
+    name: 'GbIdentity',
+    component: () => import('../views/gb/identity/GbIdentityView.vue'),
+    meta: { title: '身份注册', icon: 'Postcard' }
+  },
   // 设置
   {
     path: '/settings',

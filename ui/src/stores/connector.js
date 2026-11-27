@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 
 export const useConnectorStore = defineStore('connector', () => {
   const role = ref('provider')
@@ -10,6 +10,35 @@ export const useConnectorStore = defineStore('connector', () => {
   const baseUrl = computed(() =>
     role.value === 'provider' ? providerUrl.value : consumerUrl.value
   )
+
+  // 国标接口在连接器的业务端口（19191 / 29191），不走 management 端口，
+  // 所以单独一套基地址；前缀在 vite/nginx 里各自反代到对应实例。
+  const gbBase = computed(() =>
+    role.value === 'provider' ? '/api/gb-provider' : '/api/gb-consumer'
+  )
+
+  // 运维令牌（SEC-04 角色分离用）。只存浏览器本地，不进代码、不进配置。
+  const stored = (() => {
+    try {
+      return JSON.parse(localStorage.getItem('gb-operator') || '{}')
+    } catch {
+      return {}
+    }
+  })()
+  const operatorId = ref(stored.operatorId || '')
+  const operatorToken = ref(stored.operatorToken || '')
+
+  watch([operatorId, operatorToken], () => {
+    localStorage.setItem('gb-operator', JSON.stringify({
+      operatorId: operatorId.value,
+      operatorToken: operatorToken.value
+    }))
+  })
+
+  function setOperator(id, token) {
+    operatorId.value = id
+    operatorToken.value = token
+  }
 
   function switchRole(r) {
     role.value = r
@@ -33,8 +62,27 @@ export const useConnectorStore = defineStore('connector', () => {
         { path: '/consumer/transfer', title: '传输管理', icon: 'Upload' },
         { path: '/consumer/contracts', title: '合约协议', icon: 'List' }
       ]
+    },
+    {
+      // 国标接口两个角色都有：提供方对外提供服务，消费方同样要能查目录、看审计、管身份
+      label: '国标（NDI—TR—2025—05）',
+      items: [
+        { path: '/gb/catalog', title: '国标目录', icon: 'Search' },
+        { path: '/gb/audit', title: '审计日志', icon: 'Files' },
+        { path: '/gb/security', title: '权限与 ACL', icon: 'Lock' },
+        { path: '/gb/identity', title: '身份注册', icon: 'Postcard' }
+      ]
     }
   ])
 
-  return { role, baseUrl, switchRole, menuGroups }
+  return {
+    role,
+    baseUrl,
+    gbBase,
+    operatorId,
+    operatorToken,
+    setOperator,
+    switchRole,
+    menuGroups
+  }
 })
