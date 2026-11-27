@@ -1,0 +1,100 @@
+### M5 SEC-04 验收：权限分离（8.2 a）+ ACL / 网络白名单（8.2 b）
+### 前置：Provider 19191（TLS 自签，curl 加 -k）；配置 gb.security.roleSeparation.enabled=true、
+###       gb.acl.enabled=true、gb.acl.default=deny、gb.acl.whitelist=127.0.0.1/32,::1
+###
+### 演示令牌（只用于本地自测；配置里存的是 SHA-256 摘要，不是明文）：
+###   admin    → admin-token-demo     （身份注册 / ACL / 清理 / 回填）
+###   operator → operator-token-demo  （触发状态上报 / 查用量）
+###   auditor  → auditor-token-demo   （读审计 / 验链）
+### 生成自己的令牌：scripts/gen-operator-token.sh [token]
+###
+### 三角色互斥：admin 读不了审计，auditor 清不了日志，operator 碰不到身份与 ACL。
+### 角色矩阵硬编码在 SecurityAction，不在配置里——改配置加不了权限。
+
+@host = https://localhost:19191
+@proof = AUTH-DEMO-REPLACE-ME
+
+### ── 0. 运行态：角色/ACL/计数/最近判定 ───────────────────────────
+GET {{host}}/api/gb/security/status?limit=10
+
+### ── 1. 判定预览（干跑，不计数不写日志，仅核矩阵）────────────────
+POST {{host}}/api/gb/security/test/decide
+Content-Type: application/json
+
+{ "action": "AUDIT_READ", "operatorId": "ops-admin", "token": "admin-token-demo" }
+
+### ── 2. 无令牌调管理接口 → 403 / 12001 ──────────────────────────
+POST {{host}}/api/identity/connector/register
+Content-Type: application/json
+connectorProof: {{proof}}
+issuerConnectorId: org-guest-001
+
+{ "connectorId": "sec-test-01", "name": "越权尝试", "endpoint": "https://x.example.cn/api" }
+
+### ── 3. operator 调管理接口 → 403 / 13000（角色越权）────────────
+POST {{host}}/api/identity/connector/register
+Content-Type: application/json
+X-GB-Operator-Id: ops-operator
+X-GB-Operator-Token: operator-token-demo
+connectorProof: {{proof}}
+issuerConnectorId: org-guest-001
+
+{ "connectorId": "sec-test-01", "name": "越权尝试", "endpoint": "https://x.example.cn/api" }
+
+### ── 4. auditor 读审计 → 200；admin 读审计 → 403 ─────────────────
+GET {{host}}/api/gb/audit/query?limit=5
+X-GB-Operator-Id: ops-auditor
+X-GB-Operator-Token: auditor-token-demo
+
+###
+GET {{host}}/api/gb/audit/query?limit=5
+X-GB-Operator-Id: ops-admin
+X-GB-Operator-Token: admin-token-demo
+
+### ── 5. auditor 清日志 → 403；admin 清日志 → 200 ─────────────────
+POST {{host}}/api/gb/audit/prune
+X-GB-Operator-Id: ops-auditor
+X-GB-Operator-Token: auditor-token-demo
+
+###
+POST {{host}}/api/gb/audit/prune
+X-GB-Operator-Id: ops-admin
+X-GB-Operator-Token: admin-token-demo
+
+### ── 6. 网络白名单：X-Forwarded-For 不在白名单 → 403 / 12003 ─────
+###    不给该头 → 同样拒绝（来源不可判定不等于可信）
+POST {{host}}/api/data
+Content-Type: application/json
+sequenceNum: SEQ-0001-0002-0003-0004-0005001
+productId: hotel-night-audit
+ctrlInstructiontId: CTRL-0001-0002-0003-0004-000500
+targetConnectorId: provider-connector-001
+issuerConnectorId: org-guest-001
+connectorProof: {{proof}}
+X-Forwarded-For: 203.0.113.9
+
+{ "authCode": "NONE" }
+
+### ── 7. 资源 ACL：清单外身份 → 403；未登记产品 → 403（默认拒绝）──
+POST {{host}}/api/data
+Content-Type: application/json
+sequenceNum: SEQ-0001-0002-0003-0004-0005002
+productId: hotel-night-audit
+ctrlInstructiontId: CTRL-0001-0002-0003-0004-000501
+targetConnectorId: provider-connector-001
+issuerConnectorId: org-stranger-999
+connectorProof: {{proof}}
+X-Forwarded-For: 127.0.0.1
+
+{ "authCode": "NONE" }
+
+### ── 8. 运行期改 ACL（admin）→ 同一请求从拒绝变通过 ──────────────
+POST {{host}}/api/gb/security/acl
+Content-Type: application/json
+X-GB-Operator-Id: ops-admin
+X-GB-Operator-Token: admin-token-demo
+
+{ "productId": "hotel-night-audit", "identities": ["org-guest-001", "org-stranger-999"] }
+
+### ── 9. 收尾：计数器应同时有放行与拒绝，status=IMPLEMENTED ───────
+GET {{host}}/api/gb/security/decisions?limit=20

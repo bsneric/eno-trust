@@ -4,24 +4,35 @@
 ###           GetIdentityProviderList / getIdentityStatus / getRegionCert / regionNodeResolution
 ### 注意：register/update/close 要带 connectorProof + issuerConnectorId；查询类接口开放读
 
+### 本轮起（SEC-04）：管理/审计类请求需带运维令牌。演示值见 api-test/security-api-test.http，
+### 角色对应关系：admin 做身份/ACL/清理；auditor 读审计；operator 触发上报与查用量。
+@opId = ops-auditor
+@opToken = auditor-token-demo
+
 @host = https://localhost:19191
 @proof = AUTH-DEMO-REPLACE-ME
 @issuer = connector-alpha
 
 ### ── 0. 先取一个 1 级演示凭证（或走 challenge/respond 拿 2 级）──────
 POST {{host}}/api/auth/demoIssue
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 
 { "identityId": "connector-alpha", "ttlSeconds": "600" }
 
 ### ── 1. connectorRegistry：无凭证 → 403 ───────────────────────────
 POST {{host}}/api/identity/connector/register
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 
 { "connectorId": "connector-beta", "name": "Beta", "endpoint": "https://beta:19191" }
 
 ### ── 2. connectorRegistry：http 地址 → 11003（IAM-02 运行时强制）──
 POST {{host}}/api/identity/connector/register
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 connectorProof: {{proof}}
 issuerConnectorId: {{issuer}}
@@ -30,15 +41,21 @@ issuerConnectorId: {{issuer}}
 
 ### ── 3. 生成 beta 凭证并查指纹（注册时用作 credentialFingerprint）──
 POST {{host}}/api/identity/demo/credential
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 
 { "identityId": "connector-beta" }
 
 ###
 GET {{host}}/api/identity/credential/connector-beta
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 4. connectorRegistry：正常注册 → 10000 / status=ACTIVE ───────
 POST {{host}}/api/identity/connector/register
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 connectorProof: {{proof}}
 issuerConnectorId: {{issuer}}
@@ -54,6 +71,8 @@ issuerConnectorId: {{issuer}}
 
 ### ── 5. 重复注册 → 13000（应改用 update）─────────────────────────
 POST {{host}}/api/identity/connector/register
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 connectorProof: {{proof}}
 issuerConnectorId: {{issuer}}
@@ -62,6 +81,8 @@ issuerConnectorId: {{issuer}}
 
 ### ── 6. connectorUpdate：http 地址 → 11003 ───────────────────────
 POST {{host}}/api/identity/connector/update
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 connectorProof: {{proof}}
 issuerConnectorId: {{issuer}}
@@ -70,6 +91,8 @@ issuerConnectorId: {{issuer}}
 
 ### ── 7. connectorUpdate：正常更新 → 10000 ────────────────────────
 POST {{host}}/api/identity/connector/update
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 connectorProof: {{proof}}
 issuerConnectorId: {{issuer}}
@@ -78,30 +101,44 @@ issuerConnectorId: {{issuer}}
 
 ### ── 8. identityVerify：双向挑战应答 → 10000 / verified / 2 级授权码
 POST {{host}}/api/identity/verify
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 
 { "challengerId": "connector-alpha", "responderId": "connector-beta" }
 
 ### ── 9. getIdentityStatus：凭证 + 注册 + 信任锚 + 等级聚合 ────────
 GET {{host}}/api/identity/status?identityId=connector-beta
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 10. 未知身份 → 13000 ───────────────────────────────────────
 GET {{host}}/api/identity/status?identityId=no-such-identity
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 11. GetIdentityProviderList：根凭证列表 ─────────────────────
 GET {{host}}/api/identity/provider/list
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 12. getRegionCert：未配置区域节点 → 12005（不返假证书）──────
 GET {{host}}/api/identity/region/cert
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 13. regionNodeResolution：未配置 → 12005 ────────────────────
 POST {{host}}/api/identity/region/resolve
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 
 { "regionCode": "BJ-01" }
 
 ### ── 14. connectorClose：注销 → CLOSED + 凭证吊销 + 授权码失效 ────
 POST {{host}}/api/identity/connector/close
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 connectorProof: {{proof}}
 issuerConnectorId: {{issuer}}
@@ -110,9 +147,13 @@ issuerConnectorId: {{issuer}}
 
 ### ── 15. 注销后状态 → 已注销 ────────────────────────────────────
 GET {{host}}/api/identity/status?identityId=connector-beta
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 16. 注销后更新 → 13000 ─────────────────────────────────────
 POST {{host}}/api/identity/connector/update
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 connectorProof: {{proof}}
 issuerConnectorId: {{issuer}}

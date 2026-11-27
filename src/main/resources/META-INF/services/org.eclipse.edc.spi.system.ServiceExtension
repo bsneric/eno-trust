@@ -22,3 +22,4 @@ com.enotrust.gbapi.GbCapabilitiesExtension
 com.enotrust.gbidentity.GbIdentityExtension
 com.enotrust.gbapi.GbStatusReportExtension
 com.enotrust.gbaudit.GbAuditExtension
+com.enotrust.gbsecurity.GbSecurityExtension

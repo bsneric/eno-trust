@@ -1,8 +1,11 @@
 package com.enotrust.gbapi;
 
 import com.enotrust.gbidentity.ConnectorRegistryStore;
+import com.enotrust.gbsecurity.GuardGate;
+import com.enotrust.gbsecurity.SecurityAction;
 import com.enotrust.identity.IdentityApiExtension;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
@@ -122,7 +125,10 @@ public class GbStatusReportExtension implements ServiceExtension {
         /** 立刻上报一次（不用等周期）。 */
         @POST
         @Path("/trigger")
-        public Response trigger() {
+        public Response trigger(@HeaderParam("X-GB-Operator-Id") String operatorId,
+                                @HeaderParam("X-GB-Operator-Token") String token) {
+            Response denied = GuardGate.require(SecurityAction.STATUS_TRIGGER, operatorId, token);
+            if (denied != null) return denied;
             GbStatusReporter.ReportResult r = reporter.reportNow();
             Map<String, Object> data = new LinkedHashMap<>(reporter.snapshot());
             data.put("triggered", true);

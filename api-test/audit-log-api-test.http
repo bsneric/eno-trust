@@ -2,6 +2,11 @@
 ### 前置：Provider 19191（TLS 自签，curl 加 -k），配置 gb.log.* 已启用
 ### 日志目录默认 logs/gb-audit（已 gitignore）
 
+### 本轮起（SEC-04）：管理/审计类请求需带运维令牌。演示值见 api-test/security-api-test.http，
+### 角色对应关系：admin 做身份/ACL/清理；auditor 读审计；operator 触发上报与查用量。
+@opId = ops-auditor
+@opToken = auditor-token-demo
+
 @host = https://localhost:19191
 @product = PRODUCT-AUDIT-0001
 @ctrl = CTRL2026112700000000000000000077
@@ -9,18 +14,26 @@
 
 ### ── 0. 能力快照：看三类日志条数与链状态 ──────────────────
 GET {{host}}/api/gb/audit/stats
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 1. 哈希链校验（正常应 ok=true）───────────────────────
 GET {{host}}/api/gb/audit/verify
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 2. 造一条真实操作日志（签发演示凭证）────────────────
 POST {{host}}/api/identity/demo/credential
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 
 { "identityId": "{{issuer}}" }
 
 ### ── 3. 业务交付：带责任链头，验证 IAM-10 字段落盘 ────────
 POST {{host}}/api/data
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 sequenceNum: b1b2c3d4e5f60718293a4b5c6d7e8f51
 productId: {{product}}
@@ -38,27 +51,43 @@ X-GB-Purpose: nightly-report
 
 ### ── 4. 用量聚合（规则 identityId,productId）──────────────
 GET {{host}}/api/gb/audit/usage
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 5. 审计溯源：按分类/事件/身份/日期查（含归档目录）───
 GET {{host}}/api/gb/audit/query?category=business&from=2026-11-27&to=2026-11-27&limit=20
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 6. 留存策略自检：回填 200 天（应归档）+ 400 天（应删除）
+### 注意：回填合成记录同为 admin 动作（同上）
 POST {{host}}/api/gb/audit/test/backdate
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 
 { "daysAgo": 200, "count": 2, "category": "system" }
 
 ###
+### 注意：回填合成记录同为 admin 动作（同上）
 POST {{host}}/api/gb/audit/test/backdate
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 Content-Type: application/json
 
 { "daysAgo": 400, "count": 1, "category": "system" }
 
 ### ── 7. 执行清理，看 archived / purged 列表 ───────────────
+### 注意：清理是 admin 动作，审计员令牌会被 403 拒绝（这就是 8.2 a 的分离）
+### 用 admin 时把文件顶部 @opId/@opToken 改为 ops-admin / admin-token-demo
 POST {{host}}/api/gb/audit/prune
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 8. 清理后再查：归档记录仍可检索（归档 ≠ 丢弃）──────
 GET {{host}}/api/gb/audit/query?category=system&event=RETENTION_SELFTEST
+X-GB-Operator-Id: {{opId}}
+X-GB-Operator-Token: {{opToken}}
 
 ### ── 9. 篡改检测（手工步骤）──────────────────────────────
 ### 直接改 logs/gb-audit/business-*.jsonl 某条的 result 字段（不改 hash），再 GET /verify：

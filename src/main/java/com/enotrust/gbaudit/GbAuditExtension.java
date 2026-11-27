@@ -2,8 +2,11 @@ package com.enotrust.gbaudit;
 
 import com.enotrust.gbapi.GbResponse;
 import com.enotrust.gbapi.GbReturnCode;
+import com.enotrust.gbsecurity.GuardGate;
+import com.enotrust.gbsecurity.SecurityAction;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
@@ -135,14 +138,20 @@ public class GbAuditExtension implements ServiceExtension {
         /** 日志能力快照：各分类条数、链状态、留存执行情况、用量聚合。 */
         @GET
         @Path("/stats")
-        public Response stats() {
+        public Response stats(@HeaderParam("X-GB-Operator-Id") String operatorId,
+                              @HeaderParam("X-GB-Operator-Token") String token) {
+            Response denied = GuardGate.require(SecurityAction.AUDIT_READ, operatorId, token);
+            if (denied != null) return denied;
             return ok(GbAuditLog.shared().snapshot(), "日志能力快照");
         }
 
         /** 哈希链校验：改一个字段、删一行都会在这里暴露。 */
         @GET
         @Path("/verify")
-        public Response verify() {
+        public Response verify(@HeaderParam("X-GB-Operator-Id") String operatorId,
+                               @HeaderParam("X-GB-Operator-Token") String token) {
+            Response denied = GuardGate.require(SecurityAction.AUDIT_READ, operatorId, token);
+            if (denied != null) return denied;
             Map<String, Object> v = GbAuditLog.shared().verify();
             return ok(v, Boolean.TRUE.equals(v.get("ok")) ? "哈希链校验通过" : "哈希链校验发现问题");
         }
@@ -150,7 +159,10 @@ public class GbAuditExtension implements ServiceExtension {
         /** 立即执行一次留存清理（归档/删除）。 */
         @POST
         @Path("/prune")
-        public Response prune() {
+        public Response prune(@HeaderParam("X-GB-Operator-Id") String operatorId,
+                              @HeaderParam("X-GB-Operator-Token") String token) {
+            Response denied = GuardGate.require(SecurityAction.AUDIT_PRUNE, operatorId, token);
+            if (denied != null) return denied;
             Map<String, Object> r = GbAuditLog.shared().prune();
             GbAuditLog.shared().record(AuditCategory.SYSTEM, "LOG_PRUNE_MANUAL",
                     AuditContext.of("system"), Boolean.TRUE.equals(r.get("ok")) ? "SUCCESS" : "PARTIAL",
@@ -164,7 +176,11 @@ public class GbAuditExtension implements ServiceExtension {
          */
         @POST
         @Path("/test/backdate")
-        public Response backdate(String body) {
+        public Response backdate(@HeaderParam("X-GB-Operator-Id") String operatorId,
+                                 @HeaderParam("X-GB-Operator-Token") String token,
+                                 String body) {
+            Response denied = GuardGate.require(SecurityAction.AUDIT_BACKDATE, operatorId, token);
+            if (denied != null) return denied;
             Map<String, Object> req = parse(body);
             int daysAgo = (int) longOf(req.get("daysAgo"), 200);
             int count = (int) longOf(req.get("count"), 1);
@@ -193,12 +209,16 @@ public class GbAuditExtension implements ServiceExtension {
         /** 审计溯源：活动目录与归档目录一起查。 */
         @GET
         @Path("/query")
-        public Response query(@QueryParam("category") String category,
-                             @QueryParam("event") String event,
-                             @QueryParam("identityId") String identityId,
-                             @QueryParam("from") String from,
-                             @QueryParam("to") String to,
-                             @QueryParam("limit") int limit) {
+        public Response query(@HeaderParam("X-GB-Operator-Id") String operatorId,
+                              @HeaderParam("X-GB-Operator-Token") String token,
+                              @QueryParam("category") String category,
+                              @QueryParam("event") String event,
+                              @QueryParam("identityId") String identityId,
+                              @QueryParam("from") String from,
+                              @QueryParam("to") String to,
+                              @QueryParam("limit") int limit) {
+            Response denied = GuardGate.require(SecurityAction.AUDIT_READ, operatorId, token);
+            if (denied != null) return denied;
             return ok(GbAuditLog.shared().query(category, event, identityId, from, to, limit),
                     "审计检索结果");
         }
@@ -206,7 +226,10 @@ public class GbAuditExtension implements ServiceExtension {
         /** 调用次数/时长/用量聚合（规则可配）。 */
         @GET
         @Path("/usage")
-        public Response usage() {
+        public Response usage(@HeaderParam("X-GB-Operator-Id") String operatorId,
+                              @HeaderParam("X-GB-Operator-Token") String token) {
+            Response denied = GuardGate.require(SecurityAction.USAGE_READ, operatorId, token);
+            if (denied != null) return denied;
             return ok(UsageMeter.shared().snapshot(), "用量聚合");
         }
 

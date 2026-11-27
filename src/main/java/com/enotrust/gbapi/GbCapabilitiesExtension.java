@@ -41,8 +41,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>当前实现状态：</p>
  * <ul>
  *   <li>IMPLEMENTED：认证等级（GbAuthService 真实使用）、网络接入类型（配置项存在即满足 6.2.2 的"具备配置项"要求）、
- *       TLS（对本机端口做真实握手，成功才算）</li>
- *   <li>CONFIG_ONLY：日志留存天数、上报地址/周期、ACL、MFA、报文签名——配置在，但代码没有对应执行逻辑</li>
+ *       TLS（对本机端口做真实握手，成功才算）、日志与状态上报（取落盘/送达运行态）、
+ *       权限分离与 ACL（取判定计数，见 {@code GbSecurityGuard}）</li>
+ *   <li>CONFIG_ONLY：MFA、报文签名——配置在，但代码没有对应执行逻辑</li>
  * </ul>
  */
 public class GbCapabilitiesExtension implements ServiceExtension {
@@ -152,7 +153,10 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             c.put("version", setting("gb.connector.version"));
             c.put("type", setting("gb.connector.type"));
             c.put("deviceId", setting("gb.connector.deviceId"));
-            c.put("csr", setting("gb.connector.csr"));
+            String csrConfigured = setting("gb.connector.csr");
+            var csr = com.enotrust.gbidentity.ConnectorCsr.shared();
+            c.put("csr", csrConfigured.isBlank() ? (csr.present() ? csr.pem() : "") : csrConfigured);
+            c.put("csrDetail", csr.describe());
             c.put("status", IMPLEMENTED);
             c.put("completeness", countPresent(c, 12));
             return c;
@@ -188,17 +192,15 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             return s;
         }
 
-        /** SEC-02/04/10 安全能力。 */
+        /** SEC-02/04/10 安全能力。SEC-04 的开关与状态一律取运行态，不读配置字面值。 */
         private Map<String, Object> security() {
-            Map<String, Object> s = new LinkedHashMap<>();
-            s.put("roleSeparationEnabled", setting("gb.security.roleSeparation.enabled"));
-            s.put("aclEnabled", setting("gb.acl.enabled"));
-            s.put("aclWhitelist", setting("gb.acl.whitelist"));
+            Map<String, Object> s = new LinkedHashMap<>(
+                    com.enotrust.gbsecurity.GbSecurityGuard.shared().summary());
             s.put("mfaEnabled", setting("gb.security.mfa.enabled"));
             s.put("messageSignatureEnabled", setting("gb.security.messageSignature.enabled"));
             s.put("dataEncryptionEnabled", setting("gb.security.dataEncryption.enabled"));
-            s.put("status", CONFIG_ONLY);
-            s.put("boundary", "均为配置开关，工程无对应执行逻辑；MFA 与报文签名为标准'可选'条款");
+            s.put("boundary", s.get("boundary")
+                    + " MFA 与报文签名仍仅为配置开关（标准标“可选”），未接线。");
             return s;
         }
 
@@ -217,14 +219,16 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             return context.getSetting(key, "");
         }
 
+        /** 数"真的有值"的字段：空串/null 不算；嵌套结构（如 csrDetail）不是基础信息项，不计数。 */
         private static int countPresent(Map<String, Object> m, int expected) {
             int n = 0;
             for (Map.Entry<String, Object> e : m.entrySet()) {
                 if ("status".equals(e.getKey()) || "completeness".equals(e.getKey())) continue;
                 Object v = e.getValue();
+                if (v instanceof Map || v instanceof Iterable) continue;
                 if (v != null && !v.toString().isBlank()) n++;
             }
-            return n;
+            return Math.min(n, expected);
         }
 
         private static String joinTypeLabel(String t) {

@@ -8,6 +8,8 @@ import com.enotrust.gbapi.GbAuthService;
 import com.enotrust.gbapi.GbHeaders;
 import com.enotrust.gbapi.GbResponse;
 import com.enotrust.gbapi.GbReturnCode;
+import com.enotrust.gbsecurity.GbSecurityGuard;
+import com.enotrust.gbsecurity.NetworkAcl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -81,6 +83,8 @@ public class TransferApiController {
         }
         Response auth = authCheck(h, "DATA_API", t0, hh);
         if (auth != null) return auth;
+        Response aclDenied = dataAccess(h, "DATA_API", t0, hh);
+        if (aclDenied != null) return aclDenied;
 
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, h.connectorProof()));
@@ -142,6 +146,8 @@ public class TransferApiController {
         }
         Response auth = authCheck(h, "BATCH_PUSH", t0, hh);
         if (auth != null) return auth;
+        Response aclDenied = dataAccess(h, "BATCH_PUSH", t0, hh);
+        if (aclDenied != null) return aclDenied;
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, connectorProof));
         if (rr.code() != null) {
@@ -174,13 +180,14 @@ public class TransferApiController {
             @HeaderParam("bodyHash") String bodyHash,
             @HeaderParam("techProviderCode") String techProviderCode,
             @HeaderParam("shardingInfo") String shardingInfo,
+            @HeaderParam("X-Forwarded-For") String xForwardedFor,
             @Context HttpHeaders hh,
             String body) {
         long t0 = System.nanoTime();
 
         Map<String, String> raw = headers(sequenceNum, productId,
                 ctrlInstructiontId != null ? ctrlInstructiontId : ctrlInstructionIdAlias,
-                targetConnectorId, sourceConnectorId, connectorProof, bodyHash, null);
+                targetConnectorId, sourceConnectorId, connectorProof, bodyHash, xForwardedFor);
         if (techProviderCode != null) raw.put("techProviderCode", techProviderCode);
         if (shardingInfo != null) raw.put("shardingInfo", shardingInfo);
         GbHeaders h = GbHeaders.from(raw);
@@ -191,6 +198,8 @@ public class TransferApiController {
         }
         Response auth = authCheck(h, "BATCH_PULL", t0, hh);
         if (auth != null) return auth;
+        Response aclDenied = dataAccess(h, "BATCH_PULL", t0, hh);
+        if (aclDenied != null) return aclDenied;
         var rr = store.resolve(h.ctrlInstructionId(), h.productId(),
                 extractAuthCode(body, connectorProof));
         if (rr.code() != null) {
@@ -389,6 +398,28 @@ public class TransferApiController {
         Map<String, Object> d = new LinkedHashMap<>(g.toData());
         d.put("reason", g.detail());
         return Response.ok(GbResponse.data(g.code(), g.detail(), d, null, null)).build();
+    }
+
+    /**
+     * 网络白名单 + 数据资源 ACL 闸门（连接器国标 8.2 b）。
+     *
+     * <p>位置在统一认证之后、授权码解析之前：先判"这个来源、这个身份能不能碰这个产品"，
+     * 再判"有没有授权码、合约是否生效"。这样被 ACL 拦下的请求不会因为"顺便也没授权码"
+     * 而把拒绝原因说成授权问题——拒绝原因必须准确，否则排障和追责都会走错方向。</p>
+     */
+    private Response dataAccess(GbHeaders h, String event, long t0, HttpHeaders hh) {
+        var d = GbSecurityGuard.shared().checkDataAccess(
+                h.productId(), h.issuerConnectorId(), h.xForwardedFor());
+        if (d.allowed()) {
+            return null;
+        }
+        auditBusiness(event, h, "DENIED_ACL", t0, 0, d.code() + " " + d.detail(), hh);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("layer", d.layer());
+        data.put("reason", d.detail());
+        data.put("sourceIp", NetworkAcl.normalize(h.xForwardedFor()));
+        return Response.status(Response.Status.FORBIDDEN)
+                .entity(GbResponse.data(d.code(), d.detail(), data, null, null)).build();
     }
 
     /**

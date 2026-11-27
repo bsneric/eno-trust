@@ -41,9 +41,26 @@ public class GbIdentityExtension implements ServiceExtension {
                 ConnectorRegistryStore.shared(), regionCode, regionNode, regionCertIdentity);
         webService.registerResource(new GbIdentityApiController(service));
 
+        // IAM-01 第 12 项：证书签名请求。CSR 由申请方本地生成，不需要 CA 在场；
+        // 已有 certs/connector-csr.pem 就复用，没有则按配置决定是否生成。
+        String csrConfig = context.getSetting("gb.connector.csr", "");
+        boolean csrGen = "true".equalsIgnoreCase(context.getSetting("gb.connector.csr.generate", "false"));
+        if (!csrConfig.isBlank()) {
+            ConnectorCsr.shared().useConfigured(csrConfig);
+        } else {
+            ConnectorCsr.shared().ensure(
+                    context.getSetting("gb.connector.subject.id", ""),
+                    // 主体名可能是中文占位值，而 properties 按 ISO-8859-1 读取会乱码；
+                    // CSR 的 O 用厂商英文名，保证 DN 可被 CA 正确解析
+                    context.getSetting("gb.connector.vendor.name", ""),
+                    context.getSetting("gb.connector.address", ""),
+                    csrGen);
+        }
+
         context.getMonitor().info("GbIdentityExtension: 8.2 身份接口已注册（register/update/close + "
                 + "providerList/status/regionCert/regionResolve）；区域="
                 + (regionCode.isBlank() ? "未配置（区域证书与解析返回 12005）" : regionCode)
-                + "；注册表条目=" + ConnectorRegistryStore.shared().size());
+                + "；注册表条目=" + ConnectorRegistryStore.shared().size()
+                + "；CSR=" + (ConnectorCsr.shared().present() ? "已就绪" : "缺失"));
     }
 }

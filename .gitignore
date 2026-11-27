@@ -61,5 +61,6 @@ bin/
 certs/*.p12
 certs/*.jks
 certs/*.pem
+certs/*.key
 certs/*.crt
 !certs/README.md

@@ -2,6 +2,8 @@ package com.enotrust.gbidentity;
 
 import com.enotrust.gbapi.GbAuthService;
 import com.enotrust.gbapi.GbResponse;
+import com.enotrust.gbsecurity.GuardGate;
+import com.enotrust.gbsecurity.SecurityAction;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -57,8 +59,12 @@ public class GbIdentityApiController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response register(@HeaderParam("connectorProof") String connectorProof,
                              @HeaderParam("issuerConnectorId") String issuerConnectorId,
+                             @HeaderParam("X-GB-Operator-Id") String operatorId,
+                             @HeaderParam("X-GB-Operator-Token") String operatorToken,
                              String body) {
         Response denied = auth(connectorProof, issuerConnectorId);
+        if (denied != null) return denied;
+        denied = GuardGate.require(SecurityAction.IDENTITY_REGISTER, operatorId, operatorToken);
         if (denied != null) return denied;
 
         JsonNode req = parse(body);
@@ -77,8 +83,12 @@ public class GbIdentityApiController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response update(@HeaderParam("connectorProof") String connectorProof,
                            @HeaderParam("issuerConnectorId") String issuerConnectorId,
+                           @HeaderParam("X-GB-Operator-Id") String operatorId,
+                           @HeaderParam("X-GB-Operator-Token") String operatorToken,
                            String body) {
         Response denied = auth(connectorProof, issuerConnectorId);
+        if (denied != null) return denied;
+        denied = GuardGate.require(SecurityAction.IDENTITY_UPDATE, operatorId, operatorToken);
         if (denied != null) return denied;
 
         JsonNode req = parse(body);
@@ -97,8 +107,12 @@ public class GbIdentityApiController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response close(@HeaderParam("connectorProof") String connectorProof,
                           @HeaderParam("issuerConnectorId") String issuerConnectorId,
+                          @HeaderParam("X-GB-Operator-Id") String operatorId,
+                          @HeaderParam("X-GB-Operator-Token") String operatorToken,
                           String body) {
         Response denied = auth(connectorProof, issuerConnectorId);
+        if (denied != null) return denied;
+        denied = GuardGate.require(SecurityAction.IDENTITY_CLOSE, operatorId, operatorToken);
         if (denied != null) return denied;
 
         JsonNode req = parse(body);
