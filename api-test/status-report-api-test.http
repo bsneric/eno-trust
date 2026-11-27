@@ -1,0 +1,24 @@
+### 运行状态上报验收脚本（SC-09 / 连接器国标 6.2.6）
+### 前置：provider 配置 gb.status.report.enabled=true、gb.status.report.target 指向可达地址
+### 本地验收可用 python status-sink.py 19199 起一个接收端，再把 target 指向 http://127.0.0.1:19199/status
+
+@host = https://localhost:19191
+
+### ── 1. 当前状态与送达证据 ───────────────────────────────────────
+### status 取值：IMPLEMENTED（至少送达一次）/ FAILING（最近一次失败）/ CONFIG_ONLY（还没发过）/ NOT_ENABLED
+GET {{host}}/api/gb/statusReport
+
+### ── 2. 手工触发一次（不必等周期）────────────────────────────────
+POST {{host}}/api/gb/statusReport/trigger
+
+### ── 3. 能力接口里的同一份证据（检查工具读这里）──────────────────
+GET {{host}}/api/gb/capabilities
+
+### ── 4. 负例：把接收端停掉，等一个周期后再查 ─────────────────────
+### 预期 status=FAILING、lastError 指向连接失败、successCount 保留历史次数
+### 此时检查工具的 SC-09 应判"部分"——配置还开着，但没送达
+GET {{host}}/api/gb/statusReport
+
+### ── 5. 恢复：重启接收端后手工触发 ───────────────────────────────
+### 预期回到 IMPLEMENTED，failureCount 不清零（历史留痕）
+POST {{host}}/api/gb/statusReport/trigger

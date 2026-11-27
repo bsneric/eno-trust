@@ -18,6 +18,7 @@ logs-provider.tmp
 *.mv.db
 *.trace.db
 *.lock.db
+status-reports.jsonl
 
 ### IntelliJ IDEA ###
 .idea/modules.xml

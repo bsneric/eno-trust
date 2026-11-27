@@ -185,14 +185,15 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             return l;
         }
 
-        /** SC-09 运行状态上报。地址与周期可配；上报任务未实现。 */
+        /**
+         * SC-09 运行状态上报。状态不采信配置，只认送达证据（见 {@link GbStatusReporter}）：
+         * 至少成功上报过一次才是 IMPLEMENTED，否则 CONFIG_ONLY / FAILING / NOT_ENABLED。
+         */
         private Map<String, Object> statusReport() {
-            Map<String, Object> s = new LinkedHashMap<>();
-            s.put("enabled", setting("gb.status.report.enabled"));
+            Map<String, Object> s = new LinkedHashMap<>(GbStatusReporter.shared().snapshot());
+            // 配置里改过但进程没重启时，以运行时的实时配置为准，避免"改文件即通过"
             s.put("target", setting("gb.status.report.target"));
             s.put("intervalSeconds", setting("gb.status.report.interval.seconds"));
-            s.put("status", CONFIG_ONLY);
-            s.put("boundary", "上报地址与周期可配，但无定时上报任务实现，6.2.6 的'可定时上报'未落地");
             return s;
         }
 
