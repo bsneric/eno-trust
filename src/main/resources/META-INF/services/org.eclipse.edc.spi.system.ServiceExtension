@@ -15,3 +15,5 @@ com.enotrust.gm.GmCryptoExtension
 com.enotrust.contract.ContractApiExtension
 com.enotrust.usagecontrol.UsageControlApiExtension
 com.enotrust.identity.IdentityApiExtension
+com.enotrust.catalog.CatalogApiExtension
+com.enotrust.transfercn.TransferApiExtension

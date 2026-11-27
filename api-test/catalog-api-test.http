@@ -1,0 +1,103 @@
+### 国标目录接口测试（NDI—TR—2025—05 附录 A）
+### 前提：Provider 已启动于 localhost:19191；请求头五必填
+
+@base = http://localhost:19191/api
+@seq = 5f3a9c1e7b2d4806a1c3e5f7902b8d64
+@ctrl = CTRL2026112700000000000000000001
+@target = provider-connector-001
+@issuer = consumer-connector-002
+@pid = PRODUCT-DEMO-0001
+
+### 0. 注册本地演示产品（非国标接口，测试准备）
+POST {{base}}/catalogRegister
+Content-Type: application/json
+
+{
+  "productId": "{{pid}}",
+  "productName": "酒店入住脱敏数据集",
+  "dscription": "用于入住率分析的脱敏记录，适用于酒店运营场景",
+  "connectorId": "{{target}}",
+  "metadata": "hotel occupancy anonymized"
+}
+
+### 0b. 注册第二个产品，验证排序与过滤
+POST {{base}}/catalogRegister
+Content-Type: application/json
+
+{
+  "productId": "PRODUCT-DEMO-0002",
+  "productName": "养老监护事件流",
+  "description": "毫米波雷达事件脱敏流，适用于养老院夜间监护",
+  "connectorId": "{{target}}",
+  "metadata": "radar event stream"
+}
+
+### 1. 目录检索：关键字 AND 匹配 + 分页
+POST {{base}}/catalogSearch
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+
+{
+  "keywords": "酒店 脱敏",
+  "order": "dsc",
+  "offset": "0",
+  "limit": "10"
+}
+
+### 2. 目录检索：空关键字返回全部
+POST {{base}}/catalogSearch
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+
+{"offset": "0", "limit": "10"}
+
+### 3. 目录详情
+POST {{base}}/catalogDetail
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+
+{"productId": "{{pid}}"}
+
+### 4. 负例：五必填缺 issuerConnectorId → 11005
+POST {{base}}/catalogDetail
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+
+{"productId": "{{pid}}"}
+
+### 5. 负例：order 非法 → 11003
+POST {{base}}/catalogSearch
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+
+{"offset": "0", "limit": "10", "order": "random"}
+
+### 6. 兼容性：控制指令编号用修正拼写 ctrlInstructionId
+POST {{base}}/catalogDetail
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructionId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+
+{"productId": "{{pid}}"}

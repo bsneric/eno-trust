@@ -1,0 +1,125 @@
+### 国标数据交付接口测试（NDI—TR—2025—05 附录 B）
+### 前提：Provider 已启动于 localhost:19191
+
+@base = http://localhost:19191/api
+@seq = a1b2c3d4e5f60718293a4b5c6d7e8f90
+@ctrl = CTRL2026112700000000000000000002
+@target = provider-connector-001
+@issuer = consumer-connector-002
+@pid = PRODUCT-DEMO-0001
+@auth = AUTH-DEMO-12345
+
+### 0. 本地登记授权与数据（非国标接口，测试准备）
+POST {{base}}/transferGrant
+Content-Type: application/json
+
+{
+  "ctrlInstructiontId": "{{ctrl}}",
+  "productId": "{{pid}}",
+  "authCode": "{{auth}}",
+  "ttlSeconds": "3600",
+  "payload": "[{\"room\":\"A101\",\"night\":1,\"events\":3}]"
+}
+
+### 1. API 数据接口（B.1/B.2）正向
+POST {{base}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{auth}}
+
+{"query": "night=1"}
+
+### 2. bodyHash 校验：先算 SM3(body) 填 header，正向
+### body = {"query":"night=1"} 的 SM3 由测试脚本自行计算后填入
+POST {{base}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: {{auth}}
+bodyHash: 0000000000000000000000000000000000000000000000000000000000000000
+
+{"query": "night=1"}
+
+### 3. 负例：错误授权码 → 12001
+POST {{base}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+connectorProof: WRONG-AUTH
+
+{"query": "night=1"}
+
+### 4. 批量流推（B.3/B.4）
+POST {{base}}/batchPush
+Content-Type: application/octet-stream
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+sourceConnectorId: {{issuer}}
+connectorProof: {{auth}}
+traceId: trace-demo-001
+streamId: stream-001
+
+BATCH-PAYLOAD-LINE-1
+BATCH-PAYLOAD-LINE-2
+
+### 5. 批量流拉（B.5/B.6）
+POST {{base}}/batchPull
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{issuer}}
+sourceConnectorId: {{target}}
+connectorProof: {{auth}}
+techProviderCode: ENOTRUST
+shardingInfo: shard-1-of-1
+
+{}
+
+### 6. 传输协商 push（B.7/B.8）
+POST {{base}}/transferNegotiate
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+
+{
+  "issuedTime": "2026-11-27T18:00:00+08:00",
+  "transferMode": "push",
+  "receiveAddr": {
+    "transferprotocolType": "HTTPS",
+    "transferreceiveaddrUrl": "https://consumer.example.com/api/batchPush"
+  }
+}
+
+### 7. 负例：transferMode 非法 → 11003
+POST {{base}}/transferNegotiate
+Content-Type: application/json
+sequenceNum: {{seq}}
+productId: {{pid}}
+ctrlInstructiontId: {{ctrl}}
+targetConnectorId: {{target}}
+issuerConnectorId: {{issuer}}
+
+{"issuedTime": "2026-11-27T18:00:00+08:00", "transferMode": "invalid"}
+
+### 8. 负例：五必填缺失 → 11005
+POST {{base}}/data
+Content-Type: application/json
+sequenceNum: {{seq}}
+
+{"query": "night=1"}
