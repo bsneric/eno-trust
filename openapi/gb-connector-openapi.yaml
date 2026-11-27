@@ -11,8 +11,13 @@ info:
     - 数据产品描述：`dscription`（标准原文拼写），同时接受修正拼写 `description`
 
     **诚实边界**：
-    - `servers` 只声明实际可用的 http 端点。TLS 尚未启用，故不含 https——IO-05 应判不通过，
-      不得因本文件存在而误判通过。
+    - `servers` 声明 https，前提是启用 TLS（`edc.web.https.keystore.*` 四键 + keystore 文件）。
+      检查工具对 IO-05 做交叉校验：OpenAPI 写 https 但运行时 `/api/gb/capabilities.transport.status`
+      不是 `IMPLEMENTED` 时仍判不通过——声明不得代替实现。
+    - 默认配置为 HTTP（keystore 含私钥不入库）；未启用 TLS 时请自行把 servers 改为 http，
+      否则本文件与实际部署不一致。
+    - 证书为自签名，算法 EC P-256 / SHA256withECDSA：满足"HTTPS 传输协议"，
+      **不满足**国密 TLCP（GM/T 0024）加密传输要求。
     - 数据正文为进程内演示数据源，未接 EDC DataPlane/DPS，响应 note 字段已标注。
     - 身份凭证为本地自签或挑战应答签发，未接真实重要功能设施。
   contact:
@@ -20,8 +25,8 @@ info:
   license:
     name: Apache-2.0
 servers:
-  - url: http://localhost:19191/api
-    description: 默认 web context（Provider 本地）。**TLS 未启用**——IO-05/SEC-09 判不通过
+  - url: https://localhost:19191/api
+    description: 默认 web context（Provider 本地，启用 TLS 后）。运行时以 capabilities.transport 为准
 
 tags:
   - name: catalog

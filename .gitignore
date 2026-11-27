@@ -55,3 +55,10 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+
+### TLS 测试证书（自签名私钥，绝不入库）###
+certs/*.p12
+certs/*.jks
+certs/*.pem
+certs/*.crt
+!certs/README.md

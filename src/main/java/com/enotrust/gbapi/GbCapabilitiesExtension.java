@@ -13,8 +13,19 @@ import org.eclipse.edc.spi.system.ServiceExtension;
 import org.eclipse.edc.spi.system.ServiceExtensionContext;
 import org.eclipse.edc.web.spi.WebService;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+import java.net.InetSocketAddress;
+import java.security.SecureRandom;
+import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 连接器能力配置暴露（符合性检查工具的第二类输入契约）。
@@ -29,7 +40,8 @@ import java.util.Map;
  *
  * <p>当前实现状态：</p>
  * <ul>
- *   <li>IMPLEMENTED：认证等级（GbAuthService 真实使用）、网络接入类型（配置项存在即满足 6.2.2 的"具备配置项"要求）</li>
+ *   <li>IMPLEMENTED：认证等级（GbAuthService 真实使用）、网络接入类型（配置项存在即满足 6.2.2 的"具备配置项"要求）、
+ *       TLS（对本机端口做真实握手，成功才算）</li>
  *   <li>CONFIG_ONLY：日志留存天数、上报地址/周期、ACL、MFA、报文签名——配置在，但代码没有对应执行逻辑</li>
  * </ul>
  */
@@ -49,7 +61,9 @@ public class GbCapabilitiesExtension implements ServiceExtension {
         webService.registerResource(new CapabilitiesController(provider));
         context.getMonitor().info("GbCapabilitiesExtension: 能力配置已暴露于 /api/gb/capabilities；"
                 + "网络接入类型=" + context.getSetting("gb.connector.network.joinType", "未配置")
-                + "；日志留存=" + context.getSetting("gb.log.retention.days", "未配置") + " 天");
+                + "；日志留存=" + context.getSetting("gb.log.retention.days", "未配置") + " 天"
+                + "；TLS=" + (context.getSetting("edc.web.https.keystore.path", "").isBlank()
+                        ? "未配置（HTTP）" : "已配置 keystore，访问能力接口时握手验证"));
     }
 
     /** 从配置读取能力，并标注每项的真实实现状态。 */
@@ -57,8 +71,11 @@ public class GbCapabilitiesExtension implements ServiceExtension {
 
         static final String IMPLEMENTED = "IMPLEMENTED";
         static final String CONFIG_ONLY = "CONFIG_ONLY";
+        static final String NOT_ENABLED = "NOT_ENABLED";
+        static final String PROBE_FAILED = "PROBE_FAILED";
 
         private final ServiceExtensionContext context;
+        private final TlsProbe tlsProbe = new TlsProbe();
 
         CapabilitiesProvider(ServiceExtensionContext context) {
             this.context = context;
@@ -68,6 +85,7 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             Map<String, Object> root = new LinkedHashMap<>();
             root.put("connector", connectorIdentity());
             root.put("network", network());
+            root.put("transport", transport());
             root.put("logging", logging());
             root.put("statusReport", statusReport());
             root.put("security", security());
@@ -75,6 +93,49 @@ public class GbCapabilitiesExtension implements ServiceExtension {
             root.put("note", "status=IMPLEMENTED 表示代码真实接线；CONFIG_ONLY 表示仅配置声明、"
                     + "检查工具应判部分而非通过。本文件不用于宣称合规。");
             return root;
+        }
+
+        /**
+         * IO-05 / IAM-02 / SEC-09 传输加密。
+         *
+         * <p>判定不靠"配置里写了 keystore"，而是对本机 web 端口做一次真实 TLS 握手：
+         * 握手成功才是事实上的 HTTPS。配置了证书但握手失败（证书坏、端口没起）
+         * 一律记 PROBE_FAILED 而不是通过——否则配个路径就能骗过检查。</p>
+         */
+        private Map<String, Object> transport() {
+            Map<String, Object> t = new LinkedHashMap<>();
+            int port = parseInt(setting("web.http.port"), 19191);
+            String path = setting("web.http.path");
+            String keystorePath = setting("edc.web.https.keystore.path");
+
+            t.put("port", port);
+            t.put("path", path);
+            t.put("keystoreConfigured", !keystorePath.isBlank());
+            t.put("keystoreFile", keystorePath.isBlank() ? "" : keystorePath);
+
+            TlsProbe.Result r = tlsProbe.probe("127.0.0.1", port);
+            t.put("enabled", r.handshaked());
+            if (r.handshaked()) {
+                t.put("protocol", r.protocol());
+                t.put("cipherSuite", r.cipherSuite());
+                t.put("certificateSubject", r.subject());
+                t.put("probe", "TLS 握手成功：端口 " + port + " 确实以加密传输对外提供服务");
+                t.put("status", IMPLEMENTED);
+                t.put("boundary", "证书为自签名测试证书，只能证明链路加密，不能证明对端身份可信；"
+                        + "算法为 EC P-256 / SHA256withECDSA，属 TLS 而非国密 TLCP（GM/T 0024）。"
+                        + "满足 IO-05「支持 HTTPS 传输协议」，不满足国密加密传输要求。生产须换 CA 证书");
+            } else if (!keystorePath.isBlank()) {
+                t.put("error", r.error());
+                t.put("probe", "配置了 keystore 但对端口 " + port + " 的 TLS 握手失败");
+                t.put("status", PROBE_FAILED);
+                t.put("boundary", "配置声明与运行事实不一致，按未启用处理");
+            } else {
+                t.put("probe", "端口 " + port + " 为明文 HTTP；未配置 keystore");
+                t.put("status", NOT_ENABLED);
+                t.put("boundary", "当前以 HTTP 提供服务，IO-05/IAM-02/SEC-09 不满足。"
+                        + "若由外部反向代理终止 TLS，连接器自身仍不提供 HTTPS，本接口只采信进程内证据");
+            }
+            return t;
         }
 
         /** IAM-01 连接器身份基础信息 12 项。 */
@@ -193,6 +254,90 @@ public class GbCapabilitiesExtension implements ServiceExtension {
                 case 2 -> "2 级：凭证 + 双向挑战应答强认证";
                 default -> "非法等级";
             };
+        }
+
+        private static int parseInt(String v, int fallback) {
+            try {
+                return Integer.parseInt(v.trim());
+            } catch (RuntimeException e) {
+                return fallback;
+            }
+        }
+
+        /**
+         * 对本机端口做一次真实 TLS 握手，用于判定"是不是真的在跑 HTTPS"。
+         *
+         * <p>只握手、不发 HTTP 请求、立即关闭，避免递归调用自身接口造成线程占用。
+         * 信任全部证书——目的是验证"链路确实加密"，不是验证"对方身份可信"，
+         * 证书主体单独输出给调用方自行判断。</p>
+         *
+         * <p>结果缓存 60 秒：证书与端口状态在进程生命周期内基本不变，
+         * 但保留过期时间以免启停后结论僵死。</p>
+         */
+        static final class TlsProbe {
+
+            record Result(boolean handshaked, String protocol, String cipherSuite,
+                          String subject, String error) {
+            }
+
+            private static final long TTL_MS = 60_000L;
+            private static final int CONNECT_TIMEOUT_MS = 1500;
+            private static final int READ_TIMEOUT_MS = 2000;
+
+            private final AtomicReference<Cached> cache = new AtomicReference<>();
+
+            private record Cached(Result result, long at) {
+            }
+
+            Result probe(String host, int port) {
+                Cached c = cache.get();
+                if (c != null && System.currentTimeMillis() - c.at() < TTL_MS) {
+                    return c.result();
+                }
+                Result r = doProbe(host, port);
+                cache.set(new Cached(r, System.currentTimeMillis()));
+                return r;
+            }
+
+            private static Result doProbe(String host, int port) {
+                try (SSLSocket socket = (SSLSocket) trustAllFactory().createSocket()) {
+                    socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+                    socket.setSoTimeout(READ_TIMEOUT_MS);
+                    socket.startHandshake();
+                    SSLSession session = socket.getSession();
+                    Certificate[] chain = session.getPeerCertificates();
+                    String subject = "";
+                    if (chain.length > 0 && chain[0] instanceof X509Certificate x) {
+                        subject = x.getSubjectX500Principal().getName();
+                    }
+                    return new Result(true, session.getProtocol(), session.getCipherSuite(), subject, null);
+                } catch (Exception e) {
+                    return new Result(false, null, null, null,
+                            e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            }
+
+            private static SSLSocketFactory trustAllFactory() throws Exception {
+                TrustManager[] trustAll = {new X509TrustManager() {
+                    @Override
+                    public void checkClientTrusted(X509Certificate[] chain, String authType) {
+                        // 探活用：不校验客户端证书
+                    }
+
+                    @Override
+                    public void checkServerTrusted(X509Certificate[] chain, String authType) {
+                        // 探活用：接受自签名；证书主体另行输出，由调用方判断是否可信
+                    }
+
+                    @Override
+                    public X509Certificate[] getAcceptedIssuers() {
+                        return new X509Certificate[0];
+                    }
+                }};
+                SSLContext ctx = SSLContext.getInstance("TLS");
+                ctx.init(null, trustAll, new SecureRandom());
+                return ctx.getSocketFactory();
+            }
         }
     }
 
